@@ -278,7 +278,6 @@ final class SearchIndexer {
             guard let page = (try? context.fetch(descriptor))?.first,
                   let notebook = page.notebook, NotebookLock.shared.isOpen(notebook) else { continue }
             let text = SearchIndex.cachedSearchableText(for: page, importedDocuments: docsByPage[id] ?? [])
-            guard !text.isEmpty else { continue }
             let wrote = await SemanticSearch.indexDetached(pageID: id, text: text).value
             guard isCurrent(mine) else { break }
             if wrote {

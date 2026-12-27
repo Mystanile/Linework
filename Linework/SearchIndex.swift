@@ -61,7 +61,7 @@ enum SearchIndex {
         // A transcript lands later, without the page's clocks moving.
         for recording in Recording.ordered(page.recordings ?? []) {
             hasher.combine(recording.id)
-            hasher.combine(recording.transcript?.count ?? -1)
+            hasher.combine(recording.transcript)
         }
         // Photo text arrives later, from the background pass, without the
         // page's clocks moving: key on which photos have text and how much.

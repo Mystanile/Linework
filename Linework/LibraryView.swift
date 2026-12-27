@@ -1135,7 +1135,7 @@ struct LibraryView: View {
     private func importData(_ data: Data, fileName: String) async -> Notebook? {
         guard let notebook = await NotebookImport.makeNotebook(from: data, fileName: fileName,
                                                                 in: currentFolder, context: modelContext) else {
-            exportMessage = "Couldn't import \(fileName). Linework imports PDFs and images."
+            exportMessage = "Couldn't import \(fileName). Linework imports PDFs and images. If this is one, check that the device has free space."
             return nil
         }
         return notebook

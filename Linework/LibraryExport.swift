@@ -186,8 +186,11 @@ enum LibraryExport {
         return names
     }
 
+    /// `name` as one path component. "." and ".." are directories, not
+    /// names: a folder called ".." wrote its notebooks outside the archive.
     private static func safe(_ name: String) -> String {
-        name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let clean = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return clean.allSatisfy { $0 == "." } ? "_" + clean : clean
     }
 }
 #endif
