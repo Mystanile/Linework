@@ -180,7 +180,10 @@ extension NotebookDetailView {
             let inkCopied = await PageDuplication.fill(page, from: source,
                                                        documents: allImportedDocuments.filter { $0.page?.id == source.id },
                                                        context: modelContext, store: drawingStore)
-            if !inkCopied { exportMessage = "The ink of page \(source.index + 1) could not be copied." }
+            guard inkCopied else {
+                exportMessage = "Couldn't copy page \(source.index + 1): its ink could not be copied. Check that the device has free space."
+                break
+            }
             index += 1
         }
         saveMetadata("Failed to copy pages")
@@ -195,8 +198,11 @@ extension NotebookDetailView {
         saveCurrentPage(blocking: true)
         let documents = allImportedDocuments.filter { $0.page?.id == page.id }
         Task {
-            let copy = await PageDuplication.duplicate(page, in: notebook, documents: documents,
-                                                       context: modelContext, store: drawingStore)
+            guard let copy = await PageDuplication.duplicate(page, in: notebook, documents: documents,
+                                                             context: modelContext, store: drawingStore) else {
+                exportMessage = "Couldn't duplicate the page: its ink could not be copied. Check that the device has free space."
+                return
+            }
             saveMetadata("Failed to duplicate the page")
             jumpToPage(withID: copy.id)
         }
@@ -223,8 +229,11 @@ extension NotebookDetailView {
         Task {
             for source in sources {
                 let own = documents.filter { $0.page?.id == source.id }
-                _ = await PageDuplication.duplicate(source, in: notebook, documents: own,
-                                                    context: modelContext, store: drawingStore)
+                guard await PageDuplication.duplicate(source, in: notebook, documents: own,
+                                                      context: modelContext, store: drawingStore) != nil else {
+                    exportMessage = "Couldn't duplicate page \(source.index + 1): its ink could not be copied. Check that the device has free space."
+                    break
+                }
             }
             saveMetadata("Failed to duplicate the pages")
         }
@@ -338,7 +347,7 @@ enum PageDuplication {
     /// which saves it under the new page's id with fresh stroke ids. Links
     /// are not copied.
     static func duplicate(_ source: Page, in notebook: Notebook, documents: [ImportedDocument],
-                          context: ModelContext, store: DrawingStore) async -> Page {
+                          context: ModelContext, store: DrawingStore) async -> Page? {
         // Everything after the source moves up one - before the copy
         // exists, so it can't be counted among them.
         for other in notebook.pages ?? [] where other.index > source.index {
@@ -346,13 +355,13 @@ enum PageDuplication {
             other.markModified()
         }
         let page = Page(index: source.index + 1, type: source.type, template: source.template, notebook: notebook)
-        await fill(page, from: source, documents: documents, context: context, store: store)
-        return page
+        let inkCopied = await fill(page, from: source, documents: documents, context: context, store: store)
+        return inkCopied ? page : nil
     }
 
     /// Inserts `page` as a copy of `source`: settings, text, stickers,
-    /// `documents` and ink. False when the ink could not be copied.
-    @discardableResult
+    /// `documents` and ink. False when the ink could not be copied: then
+    /// the page is gone again, because one without its ink looks like a copy.
     static func fill(_ page: Page, from source: Page, documents: [ImportedDocument],
                      context: ModelContext, store: DrawingStore) async -> Bool {
         page.backgroundRef = source.backgroundRef
@@ -393,16 +402,17 @@ enum PageDuplication {
             context.insert(copy)
         }
 
-        var inkCopied = true
 #if targetEnvironment(macCatalyst) || canImport(UIKit)
         switch await DrawingStore.copyDetached(store, from: source.id, to: page.id).value {
         case .success(let ref): page.drawingFileRef = ref
         case .failure(let error):
             AppLog.note("duplicate", "ink of \(source.id): \(error)")
-            inkCopied = false
+            page.notebook?.pages?.removeAll { $0.id == page.id }
+            context.delete(page)
+            return false
         }
 #endif
         page.markModified()
-        return inkCopied
+        return true
     }
 }

@@ -106,7 +106,14 @@ nonisolated struct DrawingStore {
         // Without this, turning a page and straight back showed the file
         // the save was about to replace, and the next stroke saved that
         // old ink over the new (invariant 1).
-        if let unwritten = ids.unwritten(for: pageID) { return unwritten }
+        if let unwritten = ids.unwritten(for: pageID) {
+            guard unwritten.failed, InkStamp(of: pageID, in: self) != unwritten.record else { return unwritten.drawing }
+            // The save failed, and since then sync put a newer record here.
+            // The record shows; the unsaved ink goes to the trash.
+            if trashUnsaved(unwritten.drawing, pageID: pageID) {
+                ids.clearUnwritten(through: unwritten.ticket, for: pageID)
+            }
+        }
         // A save can land between reading the record and storing its ids.
         // Everything below that writes acts only if none did.
         let landed = ids.savesLanded(for: pageID)
@@ -192,10 +199,13 @@ nonisolated struct DrawingStore {
         return Task.detached(priority: .userInitiated) {
             // A failed save stays readable from memory: it is the only
             // copy of that ink.
-            Result {
+            do {
                 let name = try store.save(drawing, pageID: pageID, ticket: ticket)
                 store.ids.clearUnwritten(through: ticket, for: pageID)
-                return name
+                return .success(name)
+            } catch {
+                store.ids.markFailed(ticket, record: InkStamp(of: pageID, in: store), for: pageID)
+                return .failure(error)
             }
         }
     }
@@ -237,6 +247,13 @@ nonisolated struct DrawingStore {
             ids.set(map, for: pageID)
         }
         return Self.fileName(for: pageID)
+    }
+
+    private func trashUnsaved(_ drawing: PKDrawing, pageID: UUID) -> Bool {
+        var map = StrokeIDMap()
+        let file = url("\(pageID.uuidString)-unsaved.strokes")
+        guard (try? writeAtomically(StrokeCodec.encode(drawing, ids: &map), to: file)) != nil else { return false }
+        return Self.moveToTrash(file, tag: "conflict")
     }
 
     /// `cacheIsOnDisk`: the `.drawing` file already holds exactly this
@@ -403,16 +420,30 @@ nonisolated final class StrokeIDCache {
 
 #if canImport(UIKit)
     /// The newest drawing handed to a background save that is not on disk yet.
-    private var unwritten: [UUID: (ticket: Int, drawing: PKDrawing)] = [:]
+    struct Unwritten {
+        var ticket: Int
+        var drawing: PKDrawing
+        /// The save failed; `record` is what was on disk then.
+        var failed = false
+        var record: InkStamp?
+    }
+    private var unwritten: [UUID: Unwritten] = [:]
 
-    func unwritten(for pageID: UUID) -> PKDrawing? {
+    func unwritten(for pageID: UUID) -> Unwritten? {
         lock.lock(); defer { lock.unlock() }
-        return unwritten[pageID]?.drawing
+        return unwritten[pageID]
+    }
+
+    func markFailed(_ ticket: Int, record: InkStamp?, for pageID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard unwritten[pageID]?.ticket == ticket else { return }
+        unwritten[pageID]?.failed = true
+        unwritten[pageID]?.record = record
     }
 
     func setUnwritten(_ drawing: PKDrawing, ticket: Int, for pageID: UUID) {
         lock.lock(); defer { lock.unlock() }
-        if ticket > (unwritten[pageID]?.ticket ?? 0) { unwritten[pageID] = (ticket, drawing) }
+        if ticket > (unwritten[pageID]?.ticket ?? 0) { unwritten[pageID] = Unwritten(ticket: ticket, drawing: drawing) }
     }
 
     func clearUnwritten(through ticket: Int, for pageID: UUID) {

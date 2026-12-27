@@ -67,8 +67,9 @@ final class PageNavigationExtrasTests: XCTestCase {
         context.insert(doc)
         try context.save()
 
-        let copy = await PageDuplication.duplicate(source, in: notebook, documents: [doc],
+        let made = await PageDuplication.duplicate(source, in: notebook, documents: [doc],
                                                    context: context, store: store)
+        let copy = try XCTUnwrap(made)
         try context.save()
 
         let ordered = (notebook.pages ?? []).sorted { $0.index < $1.index }
