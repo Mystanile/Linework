@@ -26,7 +26,7 @@ Done on this branch:
 - [x] Save, import and copy failures show an alert. Before, most were silent. [not tested]
 - [x] A page that sync brought in wins over an old failed save of the same page. The unsaved ink goes to the trash folder, and Restore Pages lists it. A page copy without its ink is refused. [tests only]
 - [x] Sync sends a transcript that was made after its recording, refuses a notebook file from a newer format, and a rebuild keeps the index if the folder has no library, a notebook file is still downloading, or a file is from a newer format. [tests only] (`SyncReviewTests`)
-- [x] Audio and photos added offline stay on the page if the other device edited the same page later. Before, the audio went to the trash. [tests only] (`SyncReviewTests`)
+- [x] Audio and photos added on one device stay on the page if the other device edited the same page. Before, they were dropped and the audio went to the trash. Each device keeps a list of the attachments it saw in the folder, to tell a deleted one from a new one (`SyncSeen`). [tests only] (`SyncReviewTests`)
 - [x] A failed save is tried again after the next good save and when the app goes to the background, also for pages that are not open. [tests only]
 - [x] A failed Duplicate Page changes nothing in the notebook. [tests only]
 - [x] Search drops text that is gone from a page. A folder named `..` cannot put an export outside its folder. [tests only]

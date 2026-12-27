@@ -502,7 +502,7 @@ nonisolated struct SyncRunner {
                 .filter { !($0.pages ?? []).isEmpty }.map(\.id))
             for entry in library.index?.notebooks ?? [] {
                 let url = Self.notebookFileURL(for: entry.id, in: workingDir)
-                try requireSupportedFile(at: url)
+                for file in [url] + environment.conflictVersions(url) { try requireSupportedFile(at: file) }
                 if withPages.contains(entry.id), (try? readJSON(from: url) as NotebookDTO) == nil { throw Waiting() }
             }
         }
@@ -545,7 +545,8 @@ nonisolated struct SyncRunner {
             }
         }
 
-        try apply(remote.snapshot, plan: plan, context: context, workingDir: workingDir, hashes: hashes)
+        try apply(remote.snapshot, plan: plan, context: context)
+        noteSeen(remote.snapshot.notebooks.flatMap(\.pages).filter { plan.pages[$0.id] != .deferred })
 
         SyncTombstones.merge(remote.snapshot.tombstones, into: environment.state)
         // A notebook file or payload the index promised but that hasn't
@@ -648,6 +649,7 @@ nonisolated struct SyncRunner {
             pending.contains(entry.id) ? (remoteEntries[entry.id] ?? entry) : entry
         }
         try writeJSON(index, to: Self.indexURL(in: workingDir))
+        noteSeen(outgoing.flatMap(\.pages))
         keepHistory(of: index, workingDir: workingDir)
         // A notebook republished from absence holds only the pages this
         // device knew; payloads of pages it never saw look orphaned until
@@ -821,6 +823,16 @@ nonisolated struct SyncRunner {
             },
             uniquingKeysWith: { first, _ in first }
         )
+        // First run of a build that keeps the list: the notebooks the folder
+        // holds exactly as here are in it with all their attachments.
+        if trackAbsence, !environment.payloadsAreLocal, SyncSeen.load(from: environment.state) == nil {
+            let same = Set(index.notebooks.filter { localSignatures[$0.id] == $0.contentSignature }.map(\.id))
+            let docs = try context.fetch(FetchDescriptor<ImportedDocument>())
+                .filter { $0.page?.notebook.map { same.contains($0.id) } ?? false }.map(\.id)
+            let recordings = try context.fetch(FetchDescriptor<Recording>())
+                .filter { $0.page?.notebook.map { same.contains($0.id) } ?? false }.map(\.id)
+            SyncSeen.save(Set(docs + recordings), to: environment.state)
+        }
 
         var notebooks: [NotebookDTO] = []
         var notebookConflicts: [NotebookDTO] = []
@@ -1053,6 +1065,12 @@ nonisolated struct SyncRunner {
             case deferred
         }
         var pages: [UUID: PageOutcome] = [:]
+        /// Per page the remote wins: attachments made here that the folder
+        /// never had. Per page the local wins: ones in the folder that this
+        /// device never had. Everything else that is on one side only was
+        /// deleted on the other.
+        var own: [UUID: Set<UUID>] = [:]
+        var additions: [UUID: Set<UUID>] = [:]
         /// Local pages a page tombstone removes.
         var deletedLocalPages: Set<UUID> = []
         /// The newest tombstone per id, local and remote combined.
@@ -1078,14 +1096,30 @@ nonisolated struct SyncRunner {
             }
         }
 
+        let seen = SyncSeen.load(from: environment.state) ?? []
+        var attachments: [UUID: Set<UUID>] = [:]
+        for doc in try context.fetch(FetchDescriptor<ImportedDocument>()) {
+            if let page = doc.page?.id { attachments[page, default: []].insert(doc.id) }
+        }
+        for recording in try context.fetch(FetchDescriptor<Recording>()) {
+            if let page = recording.page?.id { attachments[page, default: []].insert(recording.id) }
+        }
+
         for notebookDTO in remote.notebooks where plan.tombstones[notebookDTO.id] == nil {
             for pageDTO in notebookDTO.pages {
                 if let stone = plan.tombstones[pageDTO.id], stone.kind == .page,
                    Self.date(pageDTO.modifiedAt) <= stone.deletedAt {
                     plan.pages[pageDTO.id] = .skip
                 } else if let local = localPages[pageDTO.id] {
-                    plan.pages[pageDTO.id] = Self.date(pageDTO.modifiedAt) > Self.date(local.modifiedAt)
-                        ? .remoteWins : .localWins
+                    let mine = attachments[pageDTO.id] ?? []
+                    if Self.date(pageDTO.modifiedAt) > Self.date(local.modifiedAt) {
+                        plan.pages[pageDTO.id] = .remoteWins
+                        plan.own[pageDTO.id] = mine.subtracting(pageDTO.attachmentIDs).subtracting(seen)
+                    } else {
+                        plan.pages[pageDTO.id] = .localWins
+                        let new = pageDTO.attachmentIDs.subtracting(mine).subtracting(seen)
+                        if !new.isEmpty { plan.additions[pageDTO.id] = new }
+                    }
                 } else {
                     plan.pages[pageDTO.id] = .insert
                 }
@@ -1097,6 +1131,14 @@ nonisolated struct SyncRunner {
     /// `nil` predates the field and loses to any real date.
     private static func date(_ optional: Date?) -> Date {
         optional ?? .distantPast
+    }
+
+    /// Remembers the attachments of `pages`, which are in the folder now.
+    private func noteSeen(_ pages: [PageDTO]) {
+        guard !environment.payloadsAreLocal else { return }   // the mirror is this device alone
+        let before = SyncSeen.load(from: environment.state)
+        let after = pages.reduce(into: before ?? []) { $0.formUnion($1.attachmentIDs) }
+        if after != before { SyncSeen.save(after, to: environment.state) }
     }
 
     // MARK: Payload files
@@ -1151,11 +1193,17 @@ nonisolated struct SyncRunner {
 
         for notebookDTO in remote.notebooks {
             for pageDTO in notebookDTO.pages {
+                var needed = Self.payloads(of: pageDTO)
                 switch plan.pages[pageDTO.id] {
                 case .insert?, .remoteWins?: break
+                case .localWins?:
+                    guard let additions = plan.additions[pageDTO.id] else { continue }
+                    let names = Set(pageDTO.importedDocuments.filter { additions.contains($0.id) }.map(\.fileRef)
+                        + (pageDTO.recordings ?? []).filter { additions.contains($0.id) }.map(\.fileRef))
+                    needed = needed.filter { !$0.isMutable && names.contains($0.localName) }
                 default: continue
                 }
-                for ref in Self.payloads(of: pageDTO) where !fetch(ref, from: source, to: destination) {
+                for ref in needed where !fetch(ref, from: source, to: destination) {
                     deferred.insert(pageDTO.id)
                 }
             }
@@ -1384,23 +1432,7 @@ nonisolated struct SyncRunner {
 
     // MARK: Apply snapshot into the model graph
 
-    /// True when `fileRef` never reached the folder, so no other device can
-    /// have deleted it. A payload no notebook names any more moves to the
-    /// folder's trash, so that counts as having been there.
-    private func isUnsent(_ fileRef: String, workingDir: URL, hashes: PayloadHashCache) -> Bool {
-        guard !environment.payloadsAreLocal, !fileRef.isEmpty,
-              let hash = hashes.hash(of: fileRef, in: environment.localFilesDirectory()) else { return false }
-        let files = workingDir.appendingPathComponent("files", isDirectory: true)
-        // Before content addressing the folder used the local name.
-        for name in [PayloadHash.folderName(hash: hash, localName: fileRef), fileRef]
-        where SyncFolder.availability(of: files.appendingPathComponent(name)) != .absent { return false }
-        let trash = files.appendingPathComponent(TrashRetention.directoryName, isDirectory: true)
-        let trashed = (try? FileManager.default.contentsOfDirectory(atPath: trash.path)) ?? []
-        return !trashed.contains { $0.contains(hash) }
-    }
-
-    private func apply(_ remote: LibrarySnapshot, plan: MergePlan, context: ModelContext,
-                       workingDir: URL, hashes: PayloadHashCache) throws {
+    private func apply(_ remote: LibrarySnapshot, plan: MergePlan, context: ModelContext) throws {
         var folderByID = Dictionary(
             (try context.fetch(FetchDescriptor<Folder>())).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -1548,13 +1580,9 @@ nonisolated struct SyncRunner {
                     // Audio and photos added here since the last push: the
                     // other device never saw them, so its newer copy of the
                     // page is no reason to drop them.
-                    let known = Set((pageDTO.recordings ?? []).map(\.id) + pageDTO.importedDocuments.map(\.id))
-                    func isOwn(_ id: UUID, _ fileRef: String) -> Bool {
-                        !known.contains(id) && isUnsent(fileRef, workingDir: workingDir, hashes: hashes)
-                    }
-                    let ownRecordings = (page.recordings ?? []).filter { isOwn($0.id, $0.fileRef) }
-                    let ownDocs = docs.filter { $0.page?.id == page.id && isOwn($0.id, $0.fileRef) }
-                    let own = Set(ownRecordings.map(\.id) + ownDocs.map(\.id))
+                    let own = plan.own[page.id] ?? []
+                    let ownRecordings = (page.recordings ?? []).filter { own.contains($0.id) }
+                    let ownDocs = own.isEmpty ? [] : docs.filter { own.contains($0.id) }
                     page.recordings?.removeAll { own.contains($0.id) }
                     docs.removeAll { own.contains($0.id) }
                     audioRefsByPage[page.id]?.subtract(ownRecordings.map(\.fileRef))
@@ -1565,8 +1593,10 @@ nonisolated struct SyncRunner {
                     if !own.isEmpty {
                         page.recordings = (page.recordings ?? []) + ownRecordings
                         docs += ownDocs
-                        // Newer than both, so the merged page goes out.
-                        page.markModified(at: max(environment.now(), Self.date(pageDTO.modifiedAt).addingTimeInterval(0.001)))
+                        // Just newer than both, so the merged page goes out.
+                        // Not `now`: that would beat ink drawn meanwhile on
+                        // the other device and not sent yet.
+                        page.markModified(at: Self.date(pageDTO.modifiedAt).addingTimeInterval(0.001))
                     }
                     let winning = Set((page.recordings ?? []).map(\.fileRef).filter { !$0.isEmpty })
                     if !winning.isEmpty { audioRefsByPage[page.id] = winning }
@@ -1576,6 +1606,13 @@ nonisolated struct SyncRunner {
                 case .localWins?:
                     guard let page = pageByID[pageDTO.id] else { continue }
                     mergeRecognizedText(into: page, from: pageDTO)
+                    // Audio and photos added on the other device before it
+                    // knew of this newer page.
+                    if let additions = plan.additions[page.id] {
+                        addAttachments(to: page, from: pageDTO, only: additions, context: context)
+                        audioRefsByPage[page.id, default: []].formUnion((page.recordings ?? []).map(\.fileRef).filter { !$0.isEmpty })
+                        page.markModified(at: Self.date(page.modifiedAt).addingTimeInterval(0.001))
+                    }
 
                 case .skip?, .deferred?, nil:
                     continue
@@ -1685,34 +1722,7 @@ nonisolated struct SyncRunner {
         }
         page.stickers = stickers
 
-        for docDTO in pageDTO.importedDocuments {
-            let doc = ImportedDocument(sourceType: docDTO.sourceType, fileRef: docDTO.fileRef,
-                                      pdfPageIndex: docDTO.pdfPageIndex, page: page)
-            doc.id = docDTO.id
-            doc.frameX = docDTO.frameX
-            doc.frameY = docDTO.frameY
-            doc.frameWidth = docDTO.frameWidth
-            doc.frameHeight = docDTO.frameHeight
-            doc.rotationDegrees = docDTO.rotationDegrees
-            doc.cropX = docDTO.cropX
-            doc.cropY = docDTO.cropY
-            doc.cropWidth = docDTO.cropWidth
-            doc.cropHeight = docDTO.cropHeight
-            doc.stackOrder = docDTO.stackOrder
-            context.insert(doc)
-        }
-
-        var recordings: [Recording] = []
-        for recordingDTO in pageDTO.recordings ?? [] {
-            let recording = Recording(page: page, startedAt: recordingDTO.startedAt, duration: recordingDTO.duration,
-                                      fileRef: recordingDTO.fileRef, title: recordingDTO.title)
-            recording.id = recordingDTO.id
-            recording.transcript = recordingDTO.transcript
-            recording.transcriptSegments = recordingDTO.transcriptSegments
-            context.insert(recording)
-            recordings.append(recording)
-        }
-        page.recordings = recordings
+        addAttachments(to: page, from: pageDTO, only: nil, context: context)
 
         for linkDTO in links where linkDTO.sourcePageID == page.id {
             let link = Link(sourcePageID: linkDTO.sourcePageID, destinationPageID: linkDTO.destinationPageID)
@@ -1729,6 +1739,38 @@ nonisolated struct SyncRunner {
             link.reviewState = linkDTO.reviewState
             context.insert(link)
         }
+    }
+
+    /// The page's photos, PDFs and recordings: all, or those with `ids`.
+    private func addAttachments(to page: Page, from pageDTO: PageDTO, only ids: Set<UUID>?, context: ModelContext) {
+        for docDTO in pageDTO.importedDocuments where ids?.contains(docDTO.id) ?? true {
+            let doc = ImportedDocument(sourceType: docDTO.sourceType, fileRef: docDTO.fileRef,
+                                      pdfPageIndex: docDTO.pdfPageIndex, page: page)
+            doc.id = docDTO.id
+            doc.frameX = docDTO.frameX
+            doc.frameY = docDTO.frameY
+            doc.frameWidth = docDTO.frameWidth
+            doc.frameHeight = docDTO.frameHeight
+            doc.rotationDegrees = docDTO.rotationDegrees
+            doc.cropX = docDTO.cropX
+            doc.cropY = docDTO.cropY
+            doc.cropWidth = docDTO.cropWidth
+            doc.cropHeight = docDTO.cropHeight
+            doc.stackOrder = docDTO.stackOrder
+            context.insert(doc)
+        }
+
+        var recordings = page.recordings ?? []
+        for recordingDTO in pageDTO.recordings ?? [] where ids?.contains(recordingDTO.id) ?? true {
+            let recording = Recording(page: page, startedAt: recordingDTO.startedAt, duration: recordingDTO.duration,
+                                      fileRef: recordingDTO.fileRef, title: recordingDTO.title)
+            recording.id = recordingDTO.id
+            recording.transcript = recordingDTO.transcript
+            recording.transcriptSegments = recordingDTO.transcriptSegments
+            context.insert(recording)
+            recordings.append(recording)
+        }
+        page.recordings = recordings
     }
 
     /// A tombstoned notebook's ink goes to `trash/`, not away (invariant 3).

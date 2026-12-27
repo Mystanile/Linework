@@ -350,6 +350,9 @@ nonisolated struct NotebookDTO: Codable {
 }
 
 nonisolated struct PageDTO: Codable {
+    /// Photos, PDFs and recordings: what can be added while offline.
+    var attachmentIDs: Set<UUID> { Set(importedDocuments.map(\.id) + (recordings ?? []).map(\.id)) }
+
     var id: UUID
     var index: Int
     var type: String

@@ -149,4 +149,108 @@ final class SyncReviewTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: device.filesDirectory.appendingPathComponent("lecture.m4a")), Data("audio".utf8))
         }
     }
+
+    /// Two devices with one synced one-page notebook.
+    private func shared() throws -> (ipad: SyncTestDevice, mac: SyncTestDevice, onIPad: Page, onMac: Page) {
+        let ipad = try harness.makeDevice("iPad"), mac = try harness.makeDevice("Mac")
+        let notebook = try ipad.createNotebook(title: "L", pageCount: 1)
+        harness.clock.advance(); try ipad.sync()
+        harness.clock.advance(); try mac.sync()
+        return (ipad, mac, try XCTUnwrap(ipad.pages(ofNotebook: notebook.id)?.first),
+                try XCTUnwrap(mac.pages(ofNotebook: notebook.id)?.first))
+    }
+
+    func testKeptAudio_doesNotOutrankNewerInk() throws {
+        let (ipad, mac, page, macPage) = try shared()
+        harness.clock.advance()
+        let audio = try ipad.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        harness.clock.advance(); try mac.edit(page: macPage, ink: Data("older".utf8)); try mac.sync()
+        harness.clock.advance(); try mac.edit(page: macPage, ink: Data("newest".utf8))
+        for device in [ipad, mac, ipad, mac] { harness.clock.advance(); try device.sync() }
+        for device in [ipad, mac] {
+            XCTAssertEqual(device.ink(forPageID: page.id), Data("newest".utf8), device.name)
+            XCTAssertEqual(try device.recordings(onPageID: page.id).map(\.id), [audio.id], device.name)
+        }
+    }
+
+    func testUploadedAudio_survivesAnEditMadeBeforePulling() throws {
+        let (ipad, mac, page, macPage) = try shared()
+        harness.clock.advance()
+        let audio = try ipad.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        try ipad.sync()
+        harness.clock.advance(); try mac.edit(page: macPage, ink: Data("later".utf8))
+        for device in [mac, ipad, mac] { harness.clock.advance(); try device.sync() }
+        for device in [ipad, mac] {
+            XCTAssertEqual(try device.recordings(onPageID: page.id).map(\.id), [audio.id], device.name)
+            XCTAssertEqual(device.ink(forPageID: page.id), Data("later".utf8), device.name)
+            XCTAssertEqual(try Data(contentsOf: device.filesDirectory.appendingPathComponent("a.m4a")), Data("audio".utf8))
+        }
+    }
+
+    func testDeletedAudio_staysDeletedAfterTheTrashIsSwept() throws {
+        let ipad = try harness.makeDevice("iPad"), mac = try harness.makeDevice("Mac")
+        let notebook = try ipad.createNotebook(title: "L", pageCount: 1)
+        let page = try XCTUnwrap(ipad.pages(ofNotebook: notebook.id)?.first)
+        _ = try ipad.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        try ipad.sync(); try mac.sync()
+        let macPage = try XCTUnwrap(mac.pages(ofNotebook: notebook.id)?.first)
+        let recording = try XCTUnwrap(mac.recordings(onPageID: page.id).first)
+        macPage.recordings?.removeAll { $0.id == recording.id }
+        mac.context.delete(recording)
+        for days in [0.01, 8, 31] {
+            harness.clock.advance(seconds: days * 86_400)
+            try mac.edit(page: macPage, ink: Data("\(days)".utf8)); try mac.sync()
+        }
+        try ipad.sync()
+        XCTAssertTrue(try ipad.recordings(onPageID: page.id).isEmpty)
+    }
+
+    /// The other direction: deleted here, still named by the older remote page.
+    func testDeletedAudio_isNotAddedBackByAnOlderRemotePage() throws {
+        let (ipad, mac, page, macPage) = try shared()
+        harness.clock.advance()
+        _ = try ipad.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        try ipad.sync(); try mac.sync()
+        harness.clock.advance(); try ipad.edit(page: page, ink: Data("ink".utf8)); try ipad.sync()
+        let recording = try XCTUnwrap(mac.recordings(onPageID: page.id).first)
+        harness.clock.advance()
+        Recording.delete(recording, in: mac.context, store: DrawingStore.inDirectory(mac.filesDirectory), now: harness.clock.now)
+        macPage.markModified(at: harness.clock.now)
+        try mac.context.save()
+        for device in [mac, ipad, mac] { harness.clock.advance(); try device.sync() }
+        for device in [ipad, mac] { XCTAssertTrue(try device.recordings(onPageID: page.id).isEmpty, device.name) }
+    }
+
+    /// The first sync after the update has no list yet. A photo that both
+    /// devices already had must still go away when the other one deletes it.
+    func testFirstSyncWithTheList_doesNotBringBackADeletedPhoto() throws {
+        let (ipad, mac, page, macPage) = try shared()
+        harness.clock.advance()
+        _ = try ipad.importArtwork(onto: page, named: "p.png", bytes: Data("photo".utf8), stackOrder: 0)
+        try ipad.sync(); try mac.sync(); try ipad.sync()
+        ipad.state.seenAttachmentsData = nil
+        try ipad.sync()
+        harness.clock.advance()
+        for doc in try mac.artwork(onPageID: page.id) { mac.context.delete(doc) }
+        macPage.backgroundRef = nil
+        try mac.edit(page: macPage, ink: Data("no photo".utf8)); try mac.sync()
+        harness.clock.advance(); try ipad.sync()
+        XCTAssertTrue(try ipad.artwork(onPageID: page.id).isEmpty)
+    }
+
+    func testRebuildRejectsANewerConflictCopyBeforeTheWipe() throws {
+        let device = try harness.makeDevice("iPad")
+        let notebook = try device.createNotebook(title: "Keep me", pageCount: 1)
+        try device.sync()
+        let before = try device.shape()
+        let file = harness.folderFile("notebooks/\(notebook.id.uuidString).json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        json["formatVersion"] = librarySnapshotFormatVersion + 1
+        let conflict = harness.root.appendingPathComponent("future-conflict.json")
+        try JSONSerialization.data(withJSONObject: json).write(to: conflict)
+        device.plantedConflicts[file.standardizedFileURL] = [conflict.standardizedFileURL]
+
+        XCTAssertThrowsError(try LibraryRebuild.rebuild(container: device.container, environment: device.environment))
+        XCTAssertEqual(try device.shape(), before)
+    }
 }

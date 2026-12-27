@@ -102,6 +102,12 @@ nonisolated enum AppSettings {
         return id
     }
 
+    /// See `SyncSeen`. Belongs to the chosen folder, like the two markers.
+    static var syncSeenAttachmentsData: Data? {
+        get { defaults.data(forKey: "syncSeenAttachments") }
+        set { defaults.set(newValue, forKey: "syncSeenAttachments") }
+    }
+
     /// `LibrarySnapshot.signature` of the last snapshot this device pushed,
     /// so a no-op push is skipped.
     static var lastPushSignature: String {
