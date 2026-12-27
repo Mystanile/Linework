@@ -301,6 +301,8 @@ final class SyncEngine: ObservableObject {
     /// ends when the engine goes idle (or when the system says time is up).
     func pushOnBackground() {
         debouncer.cancel()
+        // Last chance for ink whose save failed: it is only in memory.
+        if let container { DrawingStore.live.retryFailedSaves(in: container.mainContext) }
         writeMirror()
         guard SyncFolder.isConfigured, container != nil else { return }
         beginBackgroundTask()
@@ -492,7 +494,17 @@ nonisolated struct SyncRunner {
         let context = ModelContext(container)
         try environment.withFolder { folder in
             let workingDir = try SyncFolder.workingDirectory(in: folder)
-            if try readRemoteVersions(workingDir: workingDir, context: context).isEmpty { throw NoLibrary() }
+            let versions = try readRemoteVersions(workingDir: workingDir, context: context)
+            guard let library = versions.first else { throw NoLibrary() }
+            // The wipe makes the pull read every notebook file, also the ones
+            // that match this device now and were not opened above.
+            let withPages = Set(try context.fetch(FetchDescriptor<Notebook>())
+                .filter { !($0.pages ?? []).isEmpty }.map(\.id))
+            for entry in library.index?.notebooks ?? [] {
+                let url = Self.notebookFileURL(for: entry.id, in: workingDir)
+                try requireSupportedFile(at: url)
+                if withPages.contains(entry.id), (try? readJSON(from: url) as NotebookDTO) == nil { throw Waiting() }
+            }
         }
     }
 
@@ -533,7 +545,7 @@ nonisolated struct SyncRunner {
             }
         }
 
-        try apply(remote.snapshot, plan: plan, context: context)
+        try apply(remote.snapshot, plan: plan, context: context, workingDir: workingDir, hashes: hashes)
 
         SyncTombstones.merge(remote.snapshot.tombstones, into: environment.state)
         // A notebook file or payload the index promised but that hasn't
@@ -604,6 +616,10 @@ nonisolated struct SyncRunner {
             }
             return true
         }
+
+        // The pull opens only files whose pages differ from ours, so a
+        // rename here can reach a file no one has checked yet.
+        for notebook in outgoing { try requireSupportedFile(at: Self.notebookFileURL(for: notebook.id, in: workingDir)) }
 
         // Payloads go up only with a notebook file that names them, and
         // before it. Pushing every notebook's payloads on every push was a
@@ -864,6 +880,15 @@ nonisolated struct SyncRunner {
     /// Merging it would write it back without the fields this build drops.
     private static func requireSupported(_ notebook: NotebookDTO) throws {
         if let version = notebook.formatVersion, version > librarySnapshotFormatVersion {
+            throw SyncFormatError.newerThanThisBuild(version)
+        }
+    }
+
+    /// The same check for a file on disk. Reads the version alone, so it
+    /// works on a layout this build cannot decode.
+    private func requireSupportedFile(at url: URL) throws {
+        struct Version: Decodable { var formatVersion: Int? }
+        if let version = (try? readJSON(from: url) as Version)?.formatVersion, version > librarySnapshotFormatVersion {
             throw SyncFormatError.newerThanThisBuild(version)
         }
     }
@@ -1359,7 +1384,23 @@ nonisolated struct SyncRunner {
 
     // MARK: Apply snapshot into the model graph
 
-    private func apply(_ remote: LibrarySnapshot, plan: MergePlan, context: ModelContext) throws {
+    /// True when `fileRef` never reached the folder, so no other device can
+    /// have deleted it. A payload no notebook names any more moves to the
+    /// folder's trash, so that counts as having been there.
+    private func isUnsent(_ fileRef: String, workingDir: URL, hashes: PayloadHashCache) -> Bool {
+        guard !environment.payloadsAreLocal, !fileRef.isEmpty,
+              let hash = hashes.hash(of: fileRef, in: environment.localFilesDirectory()) else { return false }
+        let files = workingDir.appendingPathComponent("files", isDirectory: true)
+        // Before content addressing the folder used the local name.
+        for name in [PayloadHash.folderName(hash: hash, localName: fileRef), fileRef]
+        where SyncFolder.availability(of: files.appendingPathComponent(name)) != .absent { return false }
+        let trash = files.appendingPathComponent(TrashRetention.directoryName, isDirectory: true)
+        let trashed = (try? FileManager.default.contentsOfDirectory(atPath: trash.path)) ?? []
+        return !trashed.contains { $0.contains(hash) }
+    }
+
+    private func apply(_ remote: LibrarySnapshot, plan: MergePlan, context: ModelContext,
+                       workingDir: URL, hashes: PayloadHashCache) throws {
         var folderByID = Dictionary(
             (try context.fetch(FetchDescriptor<Folder>())).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -1504,11 +1545,30 @@ nonisolated struct SyncRunner {
 
                 case .remoteWins?:
                     guard let page = pageByID[pageDTO.id] else { continue }
+                    // Audio and photos added here since the last push: the
+                    // other device never saw them, so its newer copy of the
+                    // page is no reason to drop them.
+                    let known = Set((pageDTO.recordings ?? []).map(\.id) + pageDTO.importedDocuments.map(\.id))
+                    func isOwn(_ id: UUID, _ fileRef: String) -> Bool {
+                        !known.contains(id) && isUnsent(fileRef, workingDir: workingDir, hashes: hashes)
+                    }
+                    let ownRecordings = (page.recordings ?? []).filter { isOwn($0.id, $0.fileRef) }
+                    let ownDocs = docs.filter { $0.page?.id == page.id && isOwn($0.id, $0.fileRef) }
+                    let own = Set(ownRecordings.map(\.id) + ownDocs.map(\.id))
+                    page.recordings?.removeAll { own.contains($0.id) }
+                    docs.removeAll { own.contains($0.id) }
+                    audioRefsByPage[page.id]?.subtract(ownRecordings.map(\.fileRef))
                     trashAudio(of: [page.id])
                     removeChildren(of: page, links: &links, docs: &docs, context: context)
                     setFields(of: page, from: pageDTO)
                     addChildren(to: page, from: pageDTO, links: dto.links, context: context)
-                    let winning = Set((pageDTO.recordings ?? []).map(\.fileRef).filter { !$0.isEmpty })
+                    if !own.isEmpty {
+                        page.recordings = (page.recordings ?? []) + ownRecordings
+                        docs += ownDocs
+                        // Newer than both, so the merged page goes out.
+                        page.markModified(at: max(environment.now(), Self.date(pageDTO.modifiedAt).addingTimeInterval(0.001)))
+                    }
+                    let winning = Set((page.recordings ?? []).map(\.fileRef).filter { !$0.isEmpty })
                     if !winning.isEmpty { audioRefsByPage[page.id] = winning }
                     mergeRecognizedText(into: page, from: pageDTO)
                     lift(notebook, to: page.modifiedAt)

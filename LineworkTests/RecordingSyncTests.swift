@@ -29,8 +29,8 @@ final class RecordingSyncTests: XCTestCase {
     }
 
     /// A records audio on page P and does not sync; B edits P later and
-    /// wins. A's pull must move A's audio into A's trash/.
-    func testRemoteWins_trashesTheLosingDevicesAudio() throws {
+    /// wins. A's audio stays on the page: trash has no way to restore audio.
+    func testRemoteWins_keepsAudioTheOtherDeviceNeverSaw() throws {
         let ipad = try harness.makeDevice("iPad")
         let mac = try harness.makeDevice("Mac")
         let notebookID = try ipad.createNotebook(title: "Lecture", pageCount: 1).id
@@ -47,13 +47,9 @@ final class RecordingSyncTests: XCTestCase {
 
         harness.clock.advance(); try ipad.sync()
 
-        XCTAssertTrue(try ipad.recordings(onPageID: ipadPage.id).isEmpty, "the Mac's page shows, with no recording")
-        XCTAssertFalse(inLibraryRoot(ipad, ref), "the audio is out of the library root")
-        let trashed = trashedNames(ipad).filter { $0.hasSuffix(".m4a") }
-        XCTAssertEqual(trashed.count, 1, "and in trash/, not deleted")
-        let trash = ipad.filesDirectory.appendingPathComponent("trash", isDirectory: true)
-        let kept = try Data(contentsOf: trash.appendingPathComponent(try XCTUnwrap(trashed.first)))
-        XCTAssertEqual(kept, audio)
+        XCTAssertEqual(try ipad.recordings(onPageID: ipadPage.id).map(\.fileRef), [ref], "the Mac never saw it, so it did not delete it")
+        XCTAssertTrue(inLibraryRoot(ipad, ref))
+        XCTAssertTrue(trashedNames(ipad).allSatisfy { !$0.hasSuffix(".m4a") })
     }
 
     /// A recording the winning remote page still names is not trashed.

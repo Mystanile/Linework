@@ -49,7 +49,11 @@ import CryptoKit
 /// content-addressed payload in `files/`). A format-4 build would drop them
 /// on its next write of the page. Still one version for the same reason.
 /// Also in 5: `RecordingDTO.transcript` / `transcriptSegments` (optional).
-let librarySnapshotFormatVersion = 5
+/// 6 (Dec 26, 2026): a notebook's content signature marks which recordings
+/// have a transcript. A format-5 build computes another signature, does not
+/// take a transcript that arrives alone, and would write the notebook back
+/// without it, so it must refuse.
+let librarySnapshotFormatVersion = 6
 
 /// Snapshot dates carry milliseconds. Whole-second ISO-8601 (the default
 /// `.iso8601` strategy) made two edits inside one second compare equal

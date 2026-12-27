@@ -24,12 +24,20 @@ Done on this branch:
 - [x] Portrait: Record, Zoom Window and All Pages moved into the More menu, so the drawing toolbar is not cut off. [sim]
 - [x] Battery Saver (on by default): handwriting is read when search opens, and the hang monitor is off. [tests only]
 - [x] Save, import and copy failures show an alert. Before, most were silent. [not tested]
+- [x] A page that sync brought in wins over an old failed save of the same page. The unsaved ink goes to the trash folder, and Restore Pages lists it. A page copy without its ink is refused. [tests only]
+- [x] Sync sends a transcript that was made after its recording, refuses a notebook file from a newer format, and a rebuild keeps the index if the folder has no library, a notebook file is still downloading, or a file is from a newer format. [tests only] (`SyncReviewTests`)
+- [x] Audio and photos added offline stay on the page if the other device edited the same page later. Before, the audio went to the trash. [tests only] (`SyncReviewTests`)
+- [x] A failed save is tried again after the next good save and when the app goes to the background, also for pages that are not open. [tests only]
+- [x] A failed Duplicate Page changes nothing in the notebook. [tests only]
+- [x] Search drops text that is gone from a page. A folder named `..` cannot put an export outside its folder. [tests only]
+- [x] The Mac build works again: `Info.plist` now allows opening documents in place. [Mac] for the build and the launch.
+- [x] A Map drag follows its notebook if a sync changes the library, and a cancelled drag resets. [sim] for the normal drag, [not tested] for the two failures.
 - [x] The sidebar drag hang from Nov 9 does not happen now. [sim] (`SidebarReorderUITests`)
 
 Next:
 
 1. Install on the iPad and go through the list below. The free account's build stops after 7 days.
-2. Sync format is 5. Install the same build on every device before you sync.
+2. Sync format is 6, because the check for changed notebooks now includes transcripts. A build with format 5 or older refuses the folder, so install the same build on every device before you sync. Notebooks with transcripts are sent once more after the update.
 
 Known limits:
 

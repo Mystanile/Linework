@@ -175,9 +175,9 @@ extension NotebookDetailView {
         saveCurrentPage(blocking: true)
         var index = PageNavigation.nextIndex(in: destination)
         for source in pages {
-            let page = Page(index: index, type: source.type, template: source.template, notebook: destination)
+            let page = Page(index: index, type: source.type, template: source.template)
             page.isBookmarked = source.isBookmarked
-            let inkCopied = await PageDuplication.fill(page, from: source,
+            let inkCopied = await PageDuplication.fill(page, in: destination, from: source,
                                                        documents: allImportedDocuments.filter { $0.page?.id == source.id },
                                                        context: modelContext, store: drawingStore)
             guard inkCopied else {
@@ -348,29 +348,47 @@ enum PageDuplication {
     /// are not copied.
     static func duplicate(_ source: Page, in notebook: Notebook, documents: [ImportedDocument],
                           context: ModelContext, store: DrawingStore) async -> Page? {
-        // Everything after the source moves up one - before the copy
-        // exists, so it can't be counted among them.
-        for other in notebook.pages ?? [] where other.index > source.index {
+        let page = Page(index: source.index + 1, type: source.type, template: source.template)
+        guard await fill(page, in: notebook, from: source, documents: documents, context: context, store: store) else { return nil }
+        // Only now does everything after the source move up one: a failed
+        // copy must not change, or sync, the pages behind it.
+        page.index = source.index + 1
+        for other in notebook.pages ?? [] where other.id != page.id && other.index > source.index {
             other.index += 1
             other.markModified()
         }
-        let page = Page(index: source.index + 1, type: source.type, template: source.template, notebook: notebook)
-        let inkCopied = await fill(page, from: source, documents: documents, context: context, store: store)
-        return inkCopied ? page : nil
+        return page
     }
 
-    /// Inserts `page` as a copy of `source`: settings, text, stickers,
-    /// `documents` and ink. False when the ink could not be copied: then
-    /// the page is gone again, because one without its ink looks like a copy.
-    static func fill(_ page: Page, from source: Page, documents: [ImportedDocument],
+    /// Inserts `page` into `notebook` as a copy of `source`: settings, text,
+    /// stickers, `documents` and ink. The ink goes first. False when it could
+    /// not be copied: then nothing is inserted, because a page without its
+    /// ink looks like a copy.
+    static func fill(_ page: Page, in notebook: Notebook, from source: Page, documents: [ImportedDocument],
                      context: ModelContext, store: DrawingStore) async -> Bool {
+#if targetEnvironment(macCatalyst) || canImport(UIKit)
+        switch await DrawingStore.copyDetached(store, from: source.id, to: page.id).value {
+        case .success(let ref): page.drawingFileRef = ref
+        case .failure(let error):
+            AppLog.note("duplicate", "ink of \(source.id): \(error)")
+            return false
+        }
+        // Deleted, here or by a pull, while its ink was being copied.
+        func isGone(_ model: any PersistentModel) -> Bool { model.isDeleted || model.modelContext == nil }
+        guard !isGone(source), !isGone(notebook) else {
+            store.trashDrawing(forPageID: page.id)
+            return false
+        }
+        let documents = documents.filter { !isGone($0) }
+#endif
         page.backgroundRef = source.backgroundRef
         page.aspectRatio = source.aspectRatio
         page.recognizedTextCache = source.recognizedTextCache
         page.title = source.title
         page.tags = source.tags
         context.insert(page)
-        if let notebook = page.notebook, !(notebook.pages ?? []).contains(where: { $0.id == page.id }) {
+        page.notebook = notebook
+        if !(notebook.pages ?? []).contains(where: { $0.id == page.id }) {
             notebook.pages = (notebook.pages ?? []) + [page]
         }
 
@@ -402,16 +420,6 @@ enum PageDuplication {
             context.insert(copy)
         }
 
-#if targetEnvironment(macCatalyst) || canImport(UIKit)
-        switch await DrawingStore.copyDetached(store, from: source.id, to: page.id).value {
-        case .success(let ref): page.drawingFileRef = ref
-        case .failure(let error):
-            AppLog.note("duplicate", "ink of \(source.id): \(error)")
-            page.notebook?.pages?.removeAll { $0.id == page.id }
-            context.delete(page)
-            return false
-        }
-#endif
         page.markModified()
         return true
     }

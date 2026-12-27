@@ -303,7 +303,9 @@ struct NotebookDetailView: View {
         }
         .onDisappear {
             // The indexer reads ink from disk, so it waits for this save.
-            let save = saveCurrentPage()
+            // An autosave may be writing already, and then nothing is dirty.
+            let isWriting = canvasPageID.map(drawingStore.hasUnwrittenInk(pageID:)) ?? false
+            let save = saveCurrentPage() ?? (isWriting ? autosaveTask : nil)
             Task {
                 await save?.value
                 SearchIndexer.shared.notebookClosed()

@@ -156,6 +156,7 @@ extension NotebookDetailView {
                 loadedInkStamp = InkStamp(of: page.id, in: drawingStore)
             }
             do { try modelContext.save() } catch { AppLog.note("save", "metadata: \(error)") }
+            drawingStore.retryFailedSaves(in: modelContext)   // the disk takes writes again
         case .failure(let error):
             AppLog.note("save", "drawing: \(error)")
             // Still dirty as far as the next autosave is concerned, so it

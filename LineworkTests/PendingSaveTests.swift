@@ -68,4 +68,22 @@ final class PendingSaveTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(for: page).path))
         XCTAssertNil(store.load(pageID: page))
     }
+
+    /// Save fails, sync brings a newer record, and the trash copy fails too.
+    /// Once there is space, the next save must first put the old ink away.
+    func testUnsavedInkThatCouldNotBeTrashed_isTrashedBeforeTheNextSave() async throws {
+        let page = UUID(), good = DrawingStore.inDirectory(folder)
+        var full = good
+        try good.save(ink(1), pageID: page)
+        full.write = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        _ = await DrawingStore.saveDetached(full, ink(3), pageID: page).value
+        try DrawingStore.inDirectory(folder).save(ink(2), pageID: page)
+        XCTAssertEqual(full.load(pageID: page)?.strokes.count, 2, "the synced record shows")
+
+        _ = await DrawingStore.saveDetached(good, ink(4), pageID: page).value
+        let trash = try FileManager.default.contentsOfDirectory(at: folder.appendingPathComponent("trash"), includingPropertiesForKeys: nil)
+        let kept = try XCTUnwrap(trash.first { $0.lastPathComponent.contains("-unsaved") })
+        XCTAssertEqual(try StrokeCodec.decode(Data(contentsOf: kept)).drawing.strokes.count, 3)
+        XCTAssertEqual(good.load(pageID: page)?.strokes.count, 4)
+    }
 }

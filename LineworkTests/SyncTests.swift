@@ -1655,10 +1655,10 @@ final class SyncTests: XCTestCase {
     }
 
     /// Format 3 carries the M2 link fields, 4 the smart folder search, 5 link
-    /// titles and the notebook role. A build that predates a field would drop it on its next
+    /// titles and the notebook role, 6 the transcript marks. A build that predates a field would drop it on its next
     /// write, so it must refuse the folder.
-    func testFormatVersion_isFive() {
-        XCTAssertEqual(librarySnapshotFormatVersion, 5)
+    func testFormatVersion_isSix() {
+        XCTAssertEqual(librarySnapshotFormatVersion, 6)
     }
 
     /// Format 5: a node's title travels with its source page.
