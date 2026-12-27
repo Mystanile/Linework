@@ -74,6 +74,16 @@ enum ScribbleErase {
         return reversals >= 4 && density >= 4 && longestSide < 600
     }
 
+    /// What a scribble that was just drawn does to `drawing`, or nil when its
+    /// last stroke is not a scribble over ink. `before` is the drawing
+    /// without the scribble: undo restores that. Undoing to the drawing with
+    /// the scribble still last erased the ink again at once.
+    static func erase(in drawing: PKDrawing) -> (cleaned: PKDrawing, before: PKDrawing)? {
+        guard let latest = drawing.strokes.last, isScribble(latest),
+              let cleaned = applying(latest, to: drawing) else { return nil }
+        return (cleaned, PKDrawing(strokes: drawing.strokes.dropLast()))
+    }
+
     /// The drawing with `scribble` (assumed to be the most recently added
     /// stroke) removed, along with every stroke it substantially covers.
     /// Returns `nil` if nothing under the scribble qualified for erasing, so

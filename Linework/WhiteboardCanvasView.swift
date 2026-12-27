@@ -261,11 +261,9 @@ struct WhiteboardCanvasView: UIViewRepresentable {
             }
             if !isApplyingScribbleErase, !isApplyingShapeSnap,
                canvasView.tool is PKInkingTool,
-               let latest = canvasView.drawing.strokes.last,
-               ScribbleErase.isScribble(latest),
-               let cleaned = ScribbleErase.applying(latest, to: canvasView.drawing) {
+               let erase = ScribbleErase.erase(in: canvasView.drawing) {
                 isApplyingScribbleErase = true
-                canvasView.setDrawingUndoably(cleaned)
+                canvasView.setDrawingUndoably(erase.cleaned, undoTo: erase.before)
                 DispatchQueue.main.async { [weak self] in self?.isApplyingScribbleErase = false }
             }
             onDrawingChanged()
