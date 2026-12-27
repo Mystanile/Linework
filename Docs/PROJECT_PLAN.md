@@ -1,16 +1,16 @@
-# MystNotes — Project Plan: Personal App to Shippable Product
+# Linework — Project Plan: Personal App to Shippable Product
 
-**Version:** 1.1 — revised after reading the actual repo at `~/Desktop/Mystnotes`
+**Version:** 1.1 — revised after reading the actual repo at `~/Desktop/Linework`
 **Date:** September 12, 2026
 **Owner:** Myst
 **Codebase at time of writing:** 8,179 lines of Swift across 42 files, 26 commits, HEAD `72a0eba` (Sept 11, 2026)
-**Objective:** Convert MystNotes from a personal iPad/Mac note app into a free, publicly shippable product with a credible path to cross-platform.
+**Objective:** Convert Linework from a personal iPad/Mac note app into a free, publicly shippable product with a credible path to cross-platform.
 
 ---
 
 ## 0. The one-paragraph version
 
-MystNotes is much further along than a phase list suggests. The drawing layer is genuinely competitive: a custom GoodNotes-style toolbar driving PencilKit directly, five ink types, a fill tool GoodNotes doesn't have, image crop/rotate/resize, working handwriting search, export, onboarding, a tutorial notebook, and a folder-based sync engine that sidesteps the paid-developer-account problem entirely. What stands between it and other people's coursework is narrower than expected and sharper: **the sync engine can silently destroy a page, PDFs are rasterized on import, and there is not a single test in the repo.** This plan fixes those three things first, then spends the remaining effort on the thing nobody else has: notes as a connected graph you can draw on, with time travel built in.
+Linework is much further along than a phase list suggests. The drawing layer is genuinely competitive: a custom GoodNotes-style toolbar driving PencilKit directly, five ink types, a fill tool GoodNotes doesn't have, image crop/rotate/resize, working handwriting search, export, onboarding, a tutorial notebook, and a folder-based sync engine that sidesteps the paid-developer-account problem entirely. What stands between it and other people's coursework is narrower than expected and sharper: **the sync engine can silently destroy a page, PDFs are rasterized on import, and there is not a single test in the repo.** This plan fixes those three things first, then spends the remaining effort on the thing nobody else has: notes as a connected graph you can draw on, with time travel built in.
 
 ---
 
@@ -70,7 +70,7 @@ The failure, concretely:
 
 And then it gets stranger. Page IDs are stable, so page 3's ink file is still `<page3-uuid>.drawing` on disk, and the iPad's copy is *newer* than the folder's. `copyFiles()` only overwrites when the source is newer, so the iPad keeps its own newer ink file. You end up with metadata from one device and ink from the other. Depending on which side pushes next, the result is either a silent loss or a silently mixed notebook.
 
-**Root cause:** `PageDTO` has no `modifiedAt`. `Page` in `MystNotesModels.swift` has no `modifiedAt` either. Merge granularity can't be finer than the notebook because there's nothing to compare per page.
+**Root cause:** `PageDTO` has no `modifiedAt`. `Page` in `Models.swift` has no `modifiedAt` either. Merge granularity can't be finer than the notebook because there's nothing to compare per page.
 
 **Fix:** add `Page.modifiedAt`, merge per page, and stop rebuilding the whole tree. This is a small change with a very large payoff and it is the single highest-priority item in this plan.
 
@@ -142,7 +142,7 @@ Because it's been rewritten twice on hypothesis, the third attempt starts with i
 
 ---
 
-## 2. Strategy: what MystNotes is actually for
+## 2. Strategy: what Linework is actually for
 
 A feature checklist against GoodNotes is a losing game. They have a team and a decade. Reach the trust floor, then win on a dimension they structurally can't copy quickly.
 
@@ -168,7 +168,7 @@ GoodNotes Study Sets and Notability Learn both require you to *make* cards. Nobo
 
 ### 2.5 What this adds up to
 
-> MystNotes is the notebook that remembers how you got here. Everything you write is connected, replayable, and searchable by meaning, without you filing anything.
+> Linework is the notebook that remembers how you got here. Everything you write is connected, replayable, and searchable by meaning, without you filing anything.
 
 ---
 
@@ -176,7 +176,7 @@ GoodNotes Study Sets and Notability Learn both require you to *make* cards. Nobo
 
 ### 3.1 What sync is today
 
-There is no paid Apple Developer Program membership, so no iCloud entitlement, so no CloudKit — Apple doesn't let free/personal teams register the capability at all. `SyncFolder` works around this properly: the user points `.fileImporter` at any folder, the app keeps a security-scoped bookmark, and whatever service backs that folder (iCloud Drive, in practice) moves it between devices. The entitlements file carries only self-declarable sandbox keys, with the CloudKit version parked in `Mystnotes.entitlements.paid-account-backup`.
+There is no paid Apple Developer Program membership, so no iCloud entitlement, so no CloudKit — Apple doesn't let free/personal teams register the capability at all. `SyncFolder` works around this properly: the user points `.fileImporter` at any folder, the app keeps a security-scoped bookmark, and whatever service backs that folder (iCloud Drive, in practice) moves it between devices. The entitlements file carries only self-declarable sandbox keys, with the CloudKit version parked in `Linework.entitlements.paid-account-backup`.
 
 **Keep this. Make it the permanent architecture.** Not because CloudKit is unavailable, but because it's better for this app:
 
@@ -210,7 +210,7 @@ Don't jump straight to a full package format. Get there in two steps, each indep
 **Step 1 — split and harden the existing snapshot (this is most of M0):**
 
 ```
-<sync folder>/Mystnotes/
+<sync folder>/Linework/
   index.json                      small: notebook ids, titles, folder tree, modifiedAt
   index-history/<ts>.json         last N snapshots of the index
   notebooks/<notebook-uuid>.json  one file per notebook
@@ -301,16 +301,16 @@ Smaller than it was, because the toolbar, export, image editing, settings and on
 - ~~**Real PDF annotation.**~~ **Done Sept 25, 2026, except text selection.** The premise was out of date: `b22cda6` already kept the whole PDF (no JPEG) and put its text in search. What was left: the page was a 2.5x bitmap, soft as soon as you zoomed in to write, and export flattened it to a bitmap with no text. Now a PDF page is redrawn as vectors by a `CATiledLayer` at the zoom it's shown at, and export draws it as vectors, so an exported PDF keeps its real text. Selecting, copying and highlighting PDF text is in `BACKLOG.md`.
 - ~~**Rebuild the shape tool**~~ **Done Sept 15, 2026; second pass Sept 18** (`Docs/TOOL_FIXES.md` Part 1). Classifier with corner detection, sharp corners via control-point multiplicity, rotated rectangles, triangles and arrows, hold-to-snap replacing the armed mode, `ShapeDrawingOverlay` deleted. The second pass fixed what field use found: the hold timer never firing in tracking mode, lines classified as arrows, shapes drawn at the tool's heaviest mark rather than the weight of the stroke they replace, no axis snap on lines, and no dashed/dotted option. 29 tests. Still owed on the iPad: that the recognizer gets the Pencil's touch during a PencilKit stroke.
 - ~~**Images on a page**~~ **Done Sept 18, 2026** (`Docs/TOOL_FIXES.md` Part 3). An import no longer replaces the page's template — paper, template, artwork, ink is one stack shared by the editor, the thumbnails and the exporter, neither of which drew a template at all before. Artwork loading moved to a shared `BitmapStore` that can't drop a completed render, which is what left pages white after a page turn. Import now also accepts Files/Finder, ⌘V and a drag, with the type read from the file's own header.
-- **Fix or hide the fill tool** (`Docs/TOOL_FIXES.md` Part 2): instrument first to find where the tap coordinate goes wrong under page zoom, then fix. If it isn't quick, remove it from the toolbar until it works.
-- Lasso upgrades: cross-page move, **convert to text** (the Vision pipeline already exists), resize, recolor, copy as image
-- Per-page templates, custom page sizes, imported templates, a starting template library. `Page.aspectRatio` means the model is half done, and `PageTemplate` (Sept 18) is now the single renderer any new ruling plugs into.
-- Favorites, bookmarks, page outline / jump bar
+- ~~**Fix or hide the fill tool**~~ **Done Sept 25, 2026** (`Docs/TOOL_FIXES.md` Part 2): the strokes were too thin to render; now one erasable stroke per fill, confirmed on the iPad.
+- ~~Lasso upgrades~~ **Done Sept 25, 2026:** convert to text, resize (pinch and corner handles), recolour, copy as image. Cross-page move is cut, turn the page, paste.
+- ~~Per-page templates, custom page sizes, imported templates~~ **Done Sept 25, 2026:** Engineering and Cornell paper, sizes for new pages, a page's paper changeable, New Page Like This for an imported PDF template.
+- ~~Favorites, bookmarks, page outline / jump bar~~ **Done Sept 25, 2026**, plus searchable page names.
 - Text formatting in typed blocks: bold/italic, headings, bullets, checklists — **and font, size, colour; reported Sept 12, 2026: today a text block can only be typed into and moved**
-- Stickers: resize (and rotate) — **reported Sept 12, 2026: today they can only be moved**
-- Scribble-to-erase; toolbar customization; pen presets
-- Export additions: layered PDF, markdown for typed content, whole-library zip
-- Note lock via Face ID
-- Off-device backup target
+- ~~Stickers: resize (and rotate)~~ **Done Sept 25, 2026.**
+- Scribble-to-erase (already built); ~~toolbar customization; pen presets~~ **done Sept 25, 2026**
+- Export additions: ~~markdown for typed content, whole-library zip~~ **done Sept 25, 2026**; "layered PDF" still needs defining
+- ~~Note lock via Face ID~~ **Done Sept 25, 2026.**
+- ~~Off-device backup target~~ **Done Sept 25, 2026:** a daily zip in the sync folder's layout to any folder Files reaches; restorable.
 
 **Exit:** a GoodNotes user can do a full day of classes without hitting a wall.
 
@@ -387,7 +387,7 @@ Shorter than planned — onboarding, settings, tutorial notebook and export alre
 ## 5. Explicit non-goals for v1
 
 - **Real-time collaborative editing.** Needs a backend and CRDTs. M7 at the earliest.
-- **AI chat with your notes.** Both competitors have it; it's becoming table stakes rather than a differentiator, and it costs money per query that a free app can't absorb. M4's on-device semantic search delivers most of the value at zero marginal cost.
+- ~~**AI chat with your notes.**~~ **Lifted by the user Nov 2, 2026:** an opt-in study helper on the user's own keys (see CLAUDE.md locked decisions). Original reasoning: Both competitors have it; it's becoming table stakes rather than a differentiator, and it costs money per query that a free app can't absorb. M4's on-device semantic search delivers most of the value at zero marginal cost.
 - **Native Android and Windows clients.** The M7 web viewer is the cheap reach.
 - **Template marketplace.** Content problem, not a product problem.
 - **Any paywall, subscription, or StoreKit work.** Free.
@@ -432,7 +432,7 @@ A quality bar, not a feature list.
 
 - `CLAUDE.md` goes at the repo root. It's the working agreement and standing context for Claude Code.
 - `SPEC_DOCUMENT_FORMAT.md` and this file go in `Docs/`. The spec is a contract; change it deliberately and bump the version.
-- One milestone at a time. Start each session by pointing Claude Code at `CLAUDE.md` and naming the milestone and task.
+- One milestone at a time. Start each session at the Handoff section of `PLAN.md`. `CLAUDE.md` is the standing context.
 - Everything outside the current milestone goes in `BACKLOG.md` instead of into the code.
 - M0 is not optional and cannot be reordered. Every other milestone can slip; that one can't.
 

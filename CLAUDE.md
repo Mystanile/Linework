@@ -1,4 +1,4 @@
-# CLAUDE.md — MystNotes
+# CLAUDE.md — Linework
 
 Standing context for Claude Code. Read this before touching anything.
 
@@ -6,27 +6,13 @@ Standing context for Claude Code. Read this before touching anything.
 
 ## What this is
 
-MystNotes is a handwriting-first note app for iPad and Mac (Mac Catalyst), built in SwiftUI + PencilKit, with SwiftData for metadata and files on disk for payloads. It started as a personal GoodNotes/Notability alternative and is being converted into a free, publicly shipped product.
+Linework is a handwriting-first note app for iPad and Mac (Mac Catalyst), built in SwiftUI + PencilKit, with SwiftData for metadata and files on disk for payloads. It started as a personal GoodNotes/Notability alternative and is being converted into a free, publicly shipped product.
 
 Long-term thesis: notes are a **connected graph you can draw on**, with **stroke-level time travel** and **recall built in**. Not a filing cabinet.
 
-Full context: `Docs/PROJECT_PLAN.md`. Regression floors: `Docs/PERFORMANCE_BASELINE.md`. Format contract: `Docs/SPEC_DOCUMENT_FORMAT.md`. Shape and fill tool diagnosis: `Docs/TOOL_FIXES.md`. Out-of-scope ideas: `Docs/BACKLOG.md`. Spike: `Docs/SPIKE_ICLOUD_CONFLICTS.md` (task 8 decided: outcome B, done). **Current milestone: M1** — task order under Milestones below.
+Full context: `Docs/PROJECT_PLAN.md`. Regression floors: `Docs/PERFORMANCE_BASELINE.md`. Format contract: `Docs/SPEC_DOCUMENT_FORMAT.md`. Shape and fill tool diagnosis: `Docs/TOOL_FIXES.md`. Out-of-scope ideas: `Docs/BACKLOG.md`. Spike: `Docs/SPIKE_ICLOUD_CONFLICTS.md` (task 8 decided: outcome B, done). **Current milestone: M1, until its iPad checks pass. M2 started early on `m2-graph` with the user's approval (Oct 10, 2026).**
 
----
-
-## Current state (read this before proposing anything)
-
-**~14,200 lines of Swift in 56 app files, plus ~4,400 lines of tests in 14 files (171 tests, all green). All earlier branches merged into `main` on Sept 25, 2026; M1 work branches off `main`. Far more is built than a phase list suggests.**
-
-Already working, don't rebuild: custom PencilKit toolbar with 5 ink types and per-tool color/width memory, highlighter, vector and bitmap erasers, our own lasso (move, pinch-resize, rotate, cut/copy/paste/duplicate — `InkSelection`, Sept 19, 2026; the whiteboard still has PencilKit's), shape recognition (hold-to-snap, solid/dashed/dotted), fill/bucket tool, per-page canvas with real zoom, PDF and image import from Photos / Files / ⌘V / drag with crop/rotate/resize (any number per page, stacked — Sept 19, 2026), nested folders, notebook covers, thumbnail strip, four templates (drawn under imported artwork, and in thumbnails and exports), whiteboard page type, multi-window, presentation mode, Vision OCR handwriting search with tap-through results, page and notebook export, onboarding, login, settings, tutorial notebook, and folder-based sync.
-
-**~~One shipped tool is broken (M1).~~ Both are fixed.** ~~The shape tool~~ — rebuilt Sept 15, 2026 and given a second pass Sept 18 after field use: the hold timer was scheduled in the default run-loop mode, which never fires while a pencil is down (`.common` now, plus an elapsed-time check in `touchesMoved`); a line with a hook on the end came back as an arrow; snapped shapes were drawn at the tool's heaviest possible mark instead of the weight of the stroke they replace; lines didn't snap to the axes; there were no dashed or dotted shapes. All fixed, 29 tests. Still owed on the iPad: that the host's recognizer receives the Pencil touch during a PencilKit stroke. ~~The fill tool~~ fixed Sept 25, 2026 after logging on the iPad showed the coordinates were right all along: its strokes were too thin for PencilKit to draw (`TOOL_FIXES.md` Part 2). Full diagnosis and acceptance criteria in `Docs/TOOL_FIXES.md` — part 4 is the lasso rebuild (Sept 19), part 3 covers the imported-image bugs fixed Sept 18 (a photo import wiped the page template; artwork vanished on page turns; no Files/paste/drag import on a Mac).
-
-**Three things blocked shipping. All three are closed (M0, done Sept 25, 2026).**
-
-1. ~~**`SyncEngine` can silently destroy a page.**~~ **Fixed (M0 tasks 4–5, Sept 12, 2026).** Merge is now per page on `Page.modifiedAt`; `rebuild()` is gone; pages update in place; a same-page conflict keeps the loser's ink in `trash/`; page deletions travel as `.page` tombstones and an edit newer than the deletion wins. `SyncTests` pins all of it, including the §1.2 scenario in both orders.
-2. ~~**`library.json` holds the entire library in one file**~~ **Closed (M0 tasks 6–15, Sept 12, 2026).** Split into `index.json` + `notebooks/<uuid>.json` with partial push/pull, index history, `tombstones.json`, content-addressed payloads, trash-not-delete, debounced push, folder watching, non-blocking downloads, one storage root — and iCloud conflict versions read and merged (task 8; the spike found outcome B on real hardware).
-3. ~~**There are no tests.**~~ **Fixed (M0 tasks 1–3).** `MystNotesTests/` — sync harness, durability, codec, fidelity, watcher, debouncer, diagnostics, shape, artwork and performance suites, 125 tests green. Run on the iPad simulator: boot it first (see gotchas), then `xcodebuild test -scheme MystNotes -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M4)'`.
+**Live status, what was checked on the iPad, and the session handoff are in `PLAN.md`. Before you propose anything, read its Handoff section.**
 
 ---
 
@@ -52,27 +38,27 @@ Two notes on the interim mapping. First, **you mostly don't need one**: when the
 
 ## Repo layout
 
-Currently flat — all Swift files sit in `MystNotes/`. Don't reorganize as a side effect of other work; if it's worth doing, do it as its own commit.
+Currently flat — all Swift files sit in `Linework/`. Don't reorganize as a side effect of other work; if it's worth doing, do it as its own commit.
 
 **Canvas and drawing:** `PencilCanvasView`, `CanvasGestures` (host view, scribble-erase, shortcuts, paste/drop, `CanvasPasteboard`), `DrawingToolbarView`, `FillTool` (190), `ShapeRecognizer` (+ `ShapeLineStyle`), `ShapeHoldRecognizer` (hold-to-snap + `ShapeSnapController` + `ShapePreviewView`), `WhiteboardCanvasView`, `PageViewportLayer`, `PageGeometry` (100)
 
-**Pages and content:** `MystNotesDetailView` (~1500 — the big one), `PageElementsOverlayView` (237), `PageBackgroundView` (+ `PageTemplate`, the one ruling renderer), `PageThumbnailView` (+ `PageThumbnailRenderer`), `PageRenderer`, `ImportedArtwork`, `ImportedPageBackgroundView` (+ `ArtworkRenderer`), `ImportedFileType` (header sniffing), `BitmapStore` (+ `PageBitmaps`), `ImageCropOverlay`, `ImageAdjustOverlay`, `ImageAdjustToolbar`, `StickerPickerView`, `LinkDestinationPickerView`
+**Pages and content:** `NotebookDetailView` (1,156, plus 7 `NotebookDetailView+*.swift` files split out Oct 10, 2026), `PageElementsOverlayView` (237), `PageBackgroundView` (+ `PageTemplate`, the one ruling renderer), `PageThumbnailView` (+ `PageThumbnailRenderer`), `PageRenderer`, `ImportedArtwork`, `ImportedPageBackgroundView` (+ `ArtworkRenderer`), `ImportedFileType` (header sniffing), `BitmapStore` (+ `PageBitmaps`), `ImageCropOverlay`, `ImageAdjustOverlay`, `ImageAdjustToolbar`, `StickerPickerView`, `LinkDestinationPickerView`
 
 **Library:** `LibraryView` (516), `LibraryCells`, `FolderPickerView`, `TutorialNotebookFactory` (303)
 
-**Data:** `MystNotesModels`, `FileStore`, `DrawingStore`, `StrokeCodec` (neutral ink format + `StrokeIDMap`), `TrashRetention` (the 30-day sweep — the only `removeItem` on a payload), `AppSettings`
+**Data:** `Models`, `FileStore`, `DrawingStore`, `StrokeCodec` (neutral ink format + `StrokeIDMap`), `TrashRetention` (the 30-day sweep — the only `removeItem` on a payload), `AppSettings`
 
 **Sync:** `SyncEngine`, `SyncEnvironment`, `SyncFolder`, `SyncModels`, `SyncDebouncer`, `SyncFolderWatcher`, `SyncDiagnostics` (debug) — folder layout is documented at the top of `SyncModels.swift`
 
 **Search:** `HandwritingRecognizer` (133), `SearchIndex`, `SearchResultsView` (132)
 
-**App shell:** `MystnotesApp`, `ContentView`, `MystnotesWindowView`, `SettingsView`, `OnboardingView`, `LoginView`, `ShareSheet`, `Color+Hex`, `Diagnostics` (crash reports, `AppLog`, the main-thread watchdog — hangs past 3 s with a stack, stalls past 400 ms with the last checkpoint — and Export Diagnostics)
+**App shell:** `LineworkApp`, `ContentView`, `LineworkWindowView`, `SettingsView`, `OnboardingView`, `LoginView`, `ShareSheet`, `Color+Hex`, `Diagnostics` (crash reports, `AppLog`, the main-thread watchdog — hangs past 3 s with a stack, stalls past 400 ms with the last checkpoint — and Export Diagnostics)
 
-**Tests:** `MystNotesTests/` — `SyncTestHarness` + `SyncTests` (two-library sync harness), `DurabilityTests` (+ `Fixtures/` schema fixture), `ShapeRecognizerTests`, `PageArtworkTests`, `TrashRetentionTests`, plus the codec, fidelity, watcher, debouncer, diagnostics and performance suites. Seams the tests drive: `SyncEnvironment` (sync), `DrawingStore` (ink file I/O), `BitmapStore` (injected renderer). Run on the iPad simulator.
+**Tests:** `LineworkTests/` — `SyncTestHarness` + `SyncTests` (two-library sync harness), `DurabilityTests` (+ `Fixtures/` schema fixture), `ShapeRecognizerTests`, `PageArtworkTests`, `TrashRetentionTests`, plus the codec, fidelity, watcher, debouncer, diagnostics and performance suites. Seams the tests drive: `SyncEnvironment` (sync), `DrawingStore` (ink file I/O), `BitmapStore` (injected renderer). Run on the iPad simulator.
 
-### Data model (`MystNotesModels.swift`)
+### Data model (`Models.swift`)
 
-`Folder` → `Notebook` → `Page` → (`TypedTextBlock`, `Sticker`, `ImportedDocument`), plus `Link` (`sourcePageID`, `destinationPageID`, anchor rect). All relationships cascade-delete; all properties optional or defaulted.
+`Folder` → `Notebook` → `Page` → (`TypedTextBlock`, `Sticker`, `ImportedDocument`), plus `Link` (`sourcePageID`, `destinationPageID`, anchor rect, and since M2 the optional `kind`, `destinationKind`, `destinationID`, `strokeIDs`). All relationships cascade-delete; all properties optional or defaulted.
 
 `Page` carries `drawingFileRef`, `backgroundRef`, `aspectRatio`, `recognizedTextCache`, `ocrUpdatedAt`, and `modifiedAt: Date?` (M0 task 4, done). Set `modifiedAt` only through `Page.markModified(at:)` — it also lifts the notebook's date, never lowers it. `nil` means the page predates the field and loses to any dated page. OCR fields never call it.
 
@@ -87,10 +73,10 @@ Currently flat — all Swift files sit in `MystNotes/`. Don't reorganize as a si
 - Native SwiftUI/UIKit + PencilKit. **Not** custom Core Graphics ink.
 - Custom toolbar driving `PKCanvasView.tool` directly, not `PKToolPicker`. Pencil input keeps PencilKit's low-latency path; only tool selection is custom.
 - **Folder-based sync is the permanent architecture**, not a stopgap for the missing CloudKit entitlement. See `PROJECT_PLAN.md` §3.1 for why it's actually better here.
-- Entitlements carry only self-declarable sandbox keys so free-account signing works. CloudKit/Sign-in-with-Apple/push stay parked in `Mystnotes.entitlements.paid-account-backup`.
+- Entitlements carry only self-declarable sandbox keys so free-account signing works. CloudKit/Sign-in-with-Apple/push stay parked in `Linework.entitlements.paid-account-backup`.
 - Document files live on disk; SwiftData holds metadata and references.
 - Mac Catalyst as the second target, full editing, not view-only.
-- AI features stay behind a stub. No network AI calls in v1.
+- ~~AI features stay behind a stub. No network AI calls in v1.~~ **Changed by the user Nov 2, 2026:** an AI study helper may call Featherless (text) and ElevenLabs (voice), opt-in and off by default, with the user's own API keys in the Keychain. Nothing leaves the device unless the user asks for that specific action. No key ships in the app.
 - `AnyView` is an accepted escape hatch for recursive `some View` compiler errors (see `FolderPickerView`).
 - **`Page.recognizedTextCache` / `ocrUpdatedAt` never bump `Page.modifiedAt`.** They are derived data and merge on their own (newest `ocrUpdatedAt` wins). A background OCR pass on one device must never out-rank a real stroke on another. (Decided Sept 12, 2026.)
 - **Same-page concurrent edits keep both versions.** Per-page last-writer-wins picks what the page shows, but the losing ink goes to `trash/` and is recoverable, never discarded. Tasks 5 and 11 are designed together for this. (Decided Sept 12, 2026.)
@@ -113,10 +99,24 @@ Currently flat — all Swift files sit in `MystNotes/`. Don't reorganize as a si
 
 ---
 
+## Workflow
+
+1. At the start of every session, read `PLAN.md`: the Handoff section first, then Status.
+2. State the plan for the next task and wait for a go before you write code.
+3. Give each independent task to the `builder` subagent. Run builders in parallel only when their files do not overlap.
+4. Run one test run at a time. Every run uses the same simulator and the same `.claude/last-test.log`.
+5. After each task, run the `tester` subagent. A task is not done until its tests pass.
+6. Before you commit a change to sync, persistence, canvas or rendering code, run the `invariant-reviewer` subagent.
+7. Update `PLAN.md` as you go. Mark a task done and tag how it was checked: iPad, Mac, tests only, or not tested.
+8. At the end of a session, rewrite the Handoff section. A fresh session must be able to continue from it alone.
+9. At the end of a milestone, give a short summary: what is done, what was checked on the iPad, and what was not.
+
+---
+
 ## Environment
 
 - Development: MacBook, Xcode. Testing: physical iPad plus Mac Catalyst.
-- Repo: `~/Desktop/Mystnotes`. Xcode project: `MystNotes`. GitHub: `Mystanile`.
+- Repo: `~/Desktop/Linework`. Xcode project: `Linework`. GitHub: `Mystanile`.
 - **Free Apple Developer account.** No CloudKit, no push, no Sign in with Apple, and builds expire after 7 days. Needed before M6 and before M0's week-long soak test.
 
 ### Known gotchas — already paid for, don't rediscover
@@ -133,6 +133,14 @@ Currently flat — all Swift files sit in `MystNotes/`. Don't reorganize as a si
 - **An incremental `xcodebuild test` has run stale app code after an app-source edit** — twice on Sept 25, 2026, once each way (a new test passed that should have failed; a fix showed no effect). When a result is surprising, or when proving a test fails without a fix, run `xcodebuild clean test`.
 - **A `CATiledLayer` under a SwiftUI `.scaleEffect` draws its tiles at zoom × screen scale**, including when the zoom changes while it's on screen (measured Sept 25, 2026). That is what keeps imported PDFs sharp without moving them into the canvas's scroll view. Its tiles draw on background threads, so the layer subclass is `nonisolated` with a lock (`PDFTileLayer`).
 - **A test that needs something on screen needs a window with a scene:** `UIWindow(windowScene:)` from `UIApplication.shared.connectedScenes`. `UIWindow(frame:)` is never shown, and nothing in it draws.
+- **A test run chained with `;` commits even when it fails.** Gate a commit on the run: write the result to a file and `grep -q "TEST SUCCEEDED"` before `git commit` (Sept 25, 2026: one commit went in over a timing failure that later passed).
+- **The 200-notebook performance test is load-sensitive.** 10 s alone, 46 s once in a full run while Xcode indexed. Before treating a failure as a regression, rerun it alone on a quiet machine.
+- **Driving the Mac app: only as a copy under another bundle id** (`PRODUCT_BUNDLE_IDENTIFIER=com.mozynas.Mystnotes.agenttest`), which has its own empty container and no sync folder - the real app's container is the user's library. Mouse events through a CGEvent helper; check the topmost window at the point before every click (a terminal takes focus when it prints).
+- **Only changed ink may reload the open page.** Every action marks the page modified (a sticker, the paper, an image's Done, a bookmark); a reload installs a fresh canvas - zoom back to fit, layers hidden while it refits, undo stack gone. The `currentPageStamp` handler reloads only when `InkStamp` (the record's date and size on disk) differs from what the canvas had. Don't add another trigger that reloads on `modifiedAt` alone (Sept 25, 2026; `PageReloadTests`).
+- **Tests that host a screen with `@Query` share one `ModelContainer` per class.** The screen's observers outlive the test, and a save in the next test notifies them about a container that's gone: a crash in the tests only.
+- **Never call `PKDrawing.image(from:scale:)` on Swift's cooperative pool** (`Task.detached`, an `async` function off the main actor). It blocks its thread through Metal, and PencilKit's first textured render loads a paper texture with a synchronous `MTKTextureLoader` call while holding its resource lock. A page strip's thumbnails at once filled the iPad's 8 pool threads - one holding the lock waiting for the texture, seven waiting for the lock - and every ink render deadlocked: every page and thumbnail blank until relaunch, and again on the next open (Sept 27, 2026; found with a device spindump, never reproducible in the simulator). Use `InkRenderQueue.run`. Rendering on the main thread (fill, lasso image, export) is not on the pool.
+- **When the iPad does something the simulator won't, measure it on the iPad:** `xcodebuild test -destination id=<device>` runs a probe inside the real app container, `devicectl device copy from` pulls files back, and a test that exceeds its time allowance gets a spindump attached to its `.xcresult` (`xcresulttool export attachments`).
+- **Device tests run in a copy of the app, never in the real one.** `xcodebuild test -destination id=<iPad> -allowProvisioningUpdates MYST_ID_SUFFIX=.agenttest` installs `com.mozynas.Mystnotes.agenttest` with its own empty container; the app target's id is `com.mozynas.Mystnotes$(MYST_ID_SUFFIX)`, empty by default. A probe must assert its bundle id ends in `.agenttest` on a device (`ShareSheetProbeTests`). A plain device test run hosts the tests inside the user's library.
 - Xcode full-screen hides the toolbar and Play/Stop buttons.
 - Watch for `CGFloat`/`Double` mismatches in drag gesture handling.
 - Tool color must be read from the active `PKInkingTool`, never hardcoded.
@@ -141,7 +149,7 @@ Currently flat — all Swift files sit in `MystNotes/`. Don't reorganize as a si
 - **This project builds with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`. Every type not marked `nonisolated` is main-actor, and `Task.detached { someMainActorType.work() }` does NOT run in the background — the closure is inferred main-actor and hops to the main thread.** The whole sync engine ran on the main thread this way (iPad crash log: watchdog kill inside `NSFileCoordinator` under `SyncRunner.run`, thread 0). Every sync, persistence, codec and diagnostics type is now `nonisolated`; when adding one, mark it, and if it must run in the background write a test that observes the thread. `@MainActor` on `SyncEngine`, the watcher and the debouncer is deliberate.
 - **Anything hashed or compared across devices must be computed from what the file says, never from in-memory values.** `Date()` has microseconds, the snapshot has milliseconds; hashing raw `timeIntervalSince1970` made every notebook "not match its index entry" after one round trip and left both real devices pending forever. `SnapshotDates.stamp` is the encoded string for that reason. The harness clock ticks in whole seconds, which is why tests never saw it — the sub-millisecond regression test exists now.
 - `UIDevice.current.name` is "iPad" on Mac Catalyst too (the real name is behind an entitlement). Sync's device name is platform + install id.
-- A canvas nobody drew on must never be saved: it may be blank only because its ink hasn't arrived. `MystNotesDetailView` saves only when `canvasIsDirty`, and only to `canvasPageID` — the page the canvas was loaded for, which a pull can shift out from under `currentPageIndex`.
+- A canvas nobody drew on must never be saved: it may be blank only because its ink hasn't arrived. `NotebookDetailView` saves only when `canvasIsDirty`, and only to `canvasPageID` — the page the canvas was loaded for, which a pull can shift out from under `currentPageIndex`.
 - `PKDrawing`'s `==` compares an internal drawing identity, not content: `PKDrawing() == PKDrawing()` is **false**. Compare strokes structurally (`assertStrokesEqual` in the tests). `PKDrawing(data:)` preserves the identity, which is why a data round trip *looks* equal.
 - `PKStrokePoint` quantizes `azimuth`, `altitude` and `threshold` on construction (16-bit grid; 0.2 → 0.19998474). Rebuilding a point from read-back values drifts by one quantum, once; marker and crayon texture can see it (≤0.07% of pixels), the other inks can't. Measured in `InkFidelityTests`; don't chase it, it isn't the codec.
 - **`PKLassoTool` never says what it selected.** There is no `selectedStrokes`; anything that needs the selection (resize, rotate, a menu of ours) needs our own lasso, which is `InkSelectionController`. A scale in `PKStroke.transform` scales the ink width too — measured in `InkSelectionTests`, so don't bake resizes into control points.
@@ -163,33 +171,15 @@ Detail and exit criteria in `Docs/PROJECT_PLAN.md`.
 | # | Milestone | Purpose |
 |---|---|---|
 | **M0** | Correctness | ✅ Done Sept 25, 2026. Tests, sync rewrite, storage cleanup, ink format. |
-| **M1** | Parity Floor (current) | Real PDF annotation, shape tool rebuild, fill tool, lasso-to-text, per-page templates, favorites, note lock |
-| **M2** | The Graph | Nodes, links, backlinks, graph canvas, ink transclusion |
+| **M1** | Parity Floor (current: only the iPad checks are left) | Real PDF annotation, shape tool rebuild, fill tool, lasso-to-text, per-page templates, favorites, note lock |
+| **M2** | The Graph (started on `m2-graph`) | Nodes, links, backlinks, graph canvas, ink transclusion |
 | **M3** | Time & Voice | Stroke timeline, replay, audio, transcription, stroke-bound playback |
 | **M4** | Recall | Semantic search, cloze on ink, spaced repetition, math |
 | **M5** | Switch Costs & Reach | Importers, iPhone, Mac polish, App Intents, Pencil Pro |
 | **M6** | Ship | Membership, accessibility, privacy manifest, TestFlight, App Store |
 | **M7** | Cross-Platform | Web renderer, share links, sync service spike |
 
-### M0 — done (Sept 25, 2026)
-
-All 22 tasks done, exit criteria met, and the user confirmed it on the iPad on Sept 25, 2026. The full task list and its findings are in `Docs/PROJECT_PLAN.md` §4 and in git history. Branches merged `custom-drawing-toolbar` → `m0-correctness` → `m1-images-and-shapes` → `main` the same day. M0 items still open in `BACKLOG.md` moved to M1.
-
-### M1 task order (current milestone)
-
-Already done early: shape tool rebuild (Sept 15/18), images on a page with stacking and Mac import (Sept 18/19), text block typography (Sept 15), our own lasso with move/resize/rotate/cut/copy/paste (Sept 19), copy pages to another notebook (Sept 19).
-
-1. ~~**Fill tool**~~ — done Sept 25, 2026, confirmed on the iPad (`TOOL_FIXES.md` Part 2): one erasable stroke per fill, the pen's colour, pan/zoom while selected, no gap at the outline.
-2. ~~**Real PDF annotation**~~ — done Sept 25, 2026 on `m1-pdf-vectors`: PDF pages sharp at every zoom (vector tiles over the bitmap), export keeps the PDF's real text. Owed: a look on the iPad zoomed to 5x. Text selection is in the backlog.
-3. Lasso: convert to text, recolor, cross-page move, copy as image.
-4. Per-page templates, custom page sizes, imported templates.
-5. Favorites, bookmarks, page outline.
-6. Sticker resize and rotate; stickers and link anchors in exports.
-7. Pen on Mac (reproduce first).
-8. Export additions: layered PDF, markdown, whole-library zip.
-9. Note lock via Face ID; off-device backup target.
-
-**M1 exit:** a GoodNotes user can do a full day of classes without hitting a wall.
+Status, the Handoff, and the list "Owed on the iPad before M1 exits" are in `PLAN.md`. The old M1 task order and the M1 exit test are at the end of `PLAN.md`, under "Earlier state".
 
 ---
 

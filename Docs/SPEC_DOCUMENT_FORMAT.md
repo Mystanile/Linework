@@ -15,7 +15,7 @@ The app currently syncs through `SyncEngine`, which writes one `library.json` ho
 **Step 1 (M0) fixes those without adopting this spec.** It splits the snapshot per notebook, adds `Page.modifiedAt` for per-page merge, content-addresses payloads, and moves tombstones into the folder:
 
 ```
-<sync folder>/Mystnotes/
+<sync folder>/Linework/
   index.json                      notebook ids, titles, folder tree, modifiedAt
   index-history/<ts>.json         last N snapshots
   notebooks/<notebook-uuid>.json  one file per notebook
@@ -260,6 +260,46 @@ Periodic snapshots (every N events) keep replay fast. Snapshots go in `timeline/
 
 Cross-document links use a fully qualified `documentID:nodeID`. Dangling links are kept, not deleted, and rendered as broken — so a link survives a document being temporarily unavailable during sync.
 
+### 7.1 Sync snapshot, format 5 (Nov 2, 2026)
+
+The folder's `librarySnapshotFormatVersion` is 5. A build that reads a newer folder refuses it rather than guessing; a format-4 build would strip the fields below on its next write. History: 3 added the M2 link fields, 4 `FolderDTO.smartQuery`, 5 the following.
+
+**Link kinds** (`LinkDTO.kind`; all optional, nil is a plain page link):
+
+| `kind` | Meaning | Draws on the page | Key fields |
+|---|---|---|---|
+| nil | Explicit link / anchor | A tappable anchor | `destinationPageID`; with `destinationKind = "region"`, `destinationID` is the node's id; optional `strokeIDs` of the anchor |
+| `node` | A named region of strokes (self-link on its page) | Nothing (badge in the graph UI) | `destinationKind = "region"`, `strokeIDs`, `title` (never empty), anchor = region bounds when last seen |
+| `mention` | `[[ ]]` reference from a text block | Nothing | `destinationID` = text block key, `title` = inserted label (nil until M2 task 6 writes it) |
+| `transclusion` | A node's ink shown on another page | The node's ink | `destinationKind = "region"`, `destinationID` = node id; no `strokeIDs` of its own |
+| `tape` | A strip covering a region of ink, for recall (M4 seed) | A peelable opaque strip over the anchor, on screen only: never exported, never in a thumbnail (the ink is the data) | Self-link, `destinationKind = "region"`, `strokeIDs` of the covered ink, no `title`, anchor = the region's bounds when made, `reviewState` |
+
+Tags are never stored as links; the graph derives them from `Page.tags`.
+
+**`LinkDTO.title`** (new, optional, absent in format 4): a node's name or a mention's label.
+
+**`LinkDTO.reviewState`** (new, optional, absent before; also format 5, since no device runs format 5 yet): a tape's spaced-repetition schedule, a JSON string `{"due": "<SnapshotDates string, ms>", "interval": <days, Double>, "ease": <Double>, "reps": <Int>, "lapses": <Int>}`. nil means never reviewed, which counts as due. Only `kind = "tape"` carries it. It is written only through `Links.setReviewState`, which marks the source page, so it travels and merges with the page (per-page last-writer-wins on `modifiedAt`): two devices reviewing tapes on different pages both keep their grades; the same page, the later edit wins. A format-4 build would drop it on its next write of the page, hence the same format bump. Scheduling is `ReviewScheduler` (SM-2 lite: Again due in 10 minutes, ease -0.2; Hard x1.2 and ease -0.15; Good 1 day, 3 days, then x ease; Easy Good x1.3 and ease +0.15; ease floor 1.3).
+
+**`Notebook.role`** (new, optional, absent in format 4; in `NotebookIndexEntry` and `NotebookDTO`): marks a notebook the app itself uses. `"templates"` is the custom page-templates notebook; nil is an ordinary notebook. It is a notebook setting and merges on `settingsModifiedAt` like the title and cover.
+
+**`Notebook.manualOrder`** (new, optional, absent before; in `NotebookIndexEntry` and `NotebookDTO`; also format 5, since no device runs format 5 yet): the notebook's position in the library's Custom sort, among the notebooks of its folder. A `Double`; smaller sorts first; nil sorts after every numbered notebook (then by `modifiedAt`, newest first). A move writes the midpoint of the new neighbours (or the end neighbour -/+ 1.0) and, when the gap falls below 1e-6, renumbers the whole level 1, 2, 3... Every write goes through `markSettingsModified(at:liftModifiedAt: false)` (so a reorder doesn't change the notebook's Edited date), so it merges on `settingsModifiedAt` with the title and cover. The index signature needs no change: a changed order moves `settingsModifiedAt`. Moving a notebook to another folder clears its `manualOrder`.
+
+**`PageDTO.recordings`** (new, optional, absent before and when a page has none; also format 5, since no device runs format 5 yet): audio recorded while writing, an array of `RecordingDTO`:
+
+| Field | Meaning |
+|---|---|
+| `id` | Stable record id |
+| `startedAt` | Wall-clock start (`SnapshotDates` string, ms). Strokes carry creation dates; `startedAt` plus a stroke's date minus it is the stroke's offset in the audio, which is how playback follows the ink |
+| `duration` | Seconds |
+| `fileRef` / `fileHash` | Local name (`<uuid>.m4a`, AAC 44.1 kHz mono) and SHA-256. The payload is `files/<hash>.m4a`, content-addressed, immutable, copied exactly like an imported document's file |
+| `title` | Optional name |
+| `transcript` / `transcriptSegments` | Optional, absent before transcription. On-device speech-to-text: the plain text, and a JSON string `[{"start": <s>, "end": <s>, "text": "..."}]` (seconds into the audio, segments of at most ~12 s). Derived data, decided like the OCR fields: writing them does **not** call `Page.markModified`, so a transcript never out-ranks a real edit elsewhere. They travel in the `RecordingDTO` whenever the page is next pushed and are replaced with the page on a pull. A reader that ignores them loses nothing |
+
+Recordings travel inside their page, so they merge with it (per-page last-writer-wins on `modifiedAt`) and are never merged on their own. Adding or deleting one calls `Page.markModified`. Deleting moves the file to `trash/` unless another recording still names it. A format-4 build would drop `recordings` on its next write of the page, hence the same format bump. Exports put the files in `<Notebook>/Recordings/` and list `Audio: <title> (<m:ss>)` under the page in the Markdown, with an indented `Transcript: ...` line beneath it when the recording has one. Backups carry them because a backup is a sync folder.
+
+**Folder order is not in the format.** Folders have no settings clock: they merge as a flat upsert by id, so a synced `manualOrder` would last-writer-win across unrelated edits and could not be compared. Folder Custom order is therefore per device, in `AppSettings` (`libraryFolderOrder`, JSON `{"<folder id>": Double}`). Sort key, direction and grid/list choice are per device too. Revisit if folders ever get a settings clock.
+
+
 ---
 
 ## 8. Write protocol
@@ -283,7 +323,7 @@ On launch, any surviving `journal/` entry means the last write didn't complete: 
 
 The folder is the source of truth. SwiftData is a **local cache** that must be reconstructible from the folder alone. If it is ever wrong or corrupt, delete the store and re-index. There must be a tested rebuild path.
 
-The existing models in `MystNotesModels.swift` — `Folder`, `Notebook`, `Page`, `TypedTextBlock`, `Sticker`, `ImportedDocument`, `Link` — are already the right shape: every property optional or defaulted, no unique constraints, cascade deletes wired. Keep that discipline; it costs nothing and preserves the option of adding CloudKit later.
+The existing models in `Models.swift` — `Folder`, `Notebook`, `Page`, `TypedTextBlock`, `Sticker`, `ImportedDocument`, `Link` — are already the right shape: every property optional or defaulted, no unique constraints, cascade deletes wired. Keep that discipline; it costs nothing and preserves the option of adding CloudKit later.
 
 **One field is missing and it is the highest-priority change in M0:**
 
@@ -329,3 +369,7 @@ Every one of these must exist before v1.0.
 | Audio | Original `.m4a` files plus transcript |
 
 "Export everything" produces a single zip of all packages plus a `README.txt` explaining the format. Ship this in M0 or M1. It is the cheapest trust a free app can buy.
+
+### 7.2 Stroke ids after erasing (Nov 2, 2026)
+
+A stroke id is stable, but it is not always one stroke. When the vector eraser splits a stroke, every piece keeps the original's id, matched on `creationDate` and `randomSeed` once the original is gone. So one id can name several strokes, and anything that points at ids (links, nodes, transclusions) must expect one-to-many. Two strokes that both exist with the same date and seed always keep different ids. An erased stroke's id is remembered for the session (in memory only, never in the file) so an undo brings it back with the same id.

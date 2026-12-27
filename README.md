@@ -7,9 +7,11 @@ Swift, SwiftUI, PencilKit, SwiftData, Vision and PDFKit. No third-party packages
 ## What it does
 
 - Pens, highlighter, erasers, lasso, fill, and rough shapes that snap into clean ones
-- Folders, notebooks and whiteboard pages
-- PDF and image import, with ink on top
-- Search in typed text, PDFs and handwriting
+- Folders, notebooks, whiteboard pages, tags, and links between pages with backlinks
+- PDF import, image import and document scans, with ink on top
+- Search in typed text, PDFs, photos, handwriting and recordings
+- Audio recording with a transcript
+- Tape that hides part of a page, with spaced repetition to review it
 - Sync between devices through a shared folder, such as one in iCloud Drive
 
 ## Design decisions
@@ -21,23 +23,22 @@ Swift, SwiftUI, PencilKit, SwiftData, Vision and PDFKit. No third-party packages
 - **Ink has its own documented format.** Apple's `PKDrawing` is only a cache, so another program can read the notes without PencilKit.
 - **Handwriting search runs on the device.** Reading ink is slow, so it runs in the background and skips pages that did not change.
 - **Heavy work stays off the main thread.** The project runs code on the main thread by default, and at first that included all of sync. It froze the iPad app until iPadOS closed it. A test now checks which thread sync uses.
+- **Ink images are drawn one at a time.** Drawing many page previews at once made PencilKit lock up on a real iPad, but never in the simulator. They now share one queue.
 
 The sync tests act as two devices that share one folder, and they run the page 3 and page 7 case in both orders.
 
 ## Run it
 
-You need a Mac with Xcode and the iOS 26.5 SDK or newer. Open `MystNotes.xcodeproj`, choose an iPad simulator or "My Mac (Mac Catalyst)", and press Run. Press Command-U to run the tests on an iPad simulator.
-
-The Xcode project still uses the app's first name, MystNotes.
+You need a Mac with Xcode and the iOS 26.5 SDK or newer. Open `Linework.xcodeproj`, choose an iPad simulator or "My Mac (Mac Catalyst)", and press Run. Press Command-U to run the tests on an iPad simulator.
 
 ## Where to look
 
 | Path | Contents |
 |---|---|
-| `MystNotes/SyncEngine.swift` | Sync and merging |
-| `MystNotes/StrokeCodec.swift` | The ink format |
-| `MystNotes/DrawingStore.swift` | Reading and writing ink |
-| `MystNotesTests/SyncTests.swift` | The two-device tests |
+| `Linework/SyncEngine.swift` | Sync and merging |
+| `Linework/StrokeCodec.swift` | The ink format |
+| `Linework/DrawingStore.swift` | Reading and writing ink |
+| `LineworkTests/SyncTests.swift` | The two-device tests |
 | `Docs/PROJECT_PLAN.md` | The full plan and reasoning |
 
 ## Limits
