@@ -46,9 +46,8 @@ struct NotebookDetailView: View {
     /// installFreshCanvas - so no ink, zoom or undo history can carry over
     /// from one page to the next.
     @State var canvasView: PKCanvasView = PageCanvasView()
-    // Seeded from the same Settings-configurable defaults PencilKit's own
-    // tool used to start from (AppSettings.initialTool()); this is now the
-    // single source of truth for canvasView.tool, replacing PKToolPicker.
+    // Seeded from the defaults in Settings. The single source of truth for
+    // canvasView.tool.
     @State var toolState = DrawingToolState(
         penInkType: AppSettings.inkType(for: AppSettings.defaultToolType),
         penColor: Color(hex: AppSettings.defaultInkColorHex),
@@ -252,6 +251,7 @@ struct NotebookDetailView: View {
     @Query(sort: \Notebook.title) var allNotebooks: [Notebook]
     /// A link to a page of another notebook opens that notebook here.
     @State var otherNotebookTarget: SearchResult?
+    @State var showingRelatedPages = false
     @Query var allImportedDocuments: [ImportedDocument]
 
     /// Bookmarked or named pages, in page order, with their page numbers.
@@ -296,10 +296,13 @@ struct NotebookDetailView: View {
         #endif
         .onAppear {
             SearchIndexer.shared.notebookOpened()
-            openFirstPage()
+            // Appears again when you come back from a linked notebook: keep
+            // the page and the canvas that are open.
+            if canvasPageID == nil { openFirstPage() }
             applyToolState()
         }
         .onDisappear {
+            saveCurrentPage()
             SearchIndexer.shared.notebookClosed()
             commitPendingDeletion()
             commitPendingTrash()
@@ -330,7 +333,6 @@ struct NotebookDetailView: View {
                 // The one blocking save: the app may be suspended before an
                 // asynchronous write would land.
                 saveCurrentPage(blocking: true)
-                HandwritingIndexer.shared.flush(modelContext: modelContext)
             }
         }
         // A pull can insert or remove pages while this notebook is open,
@@ -339,8 +341,6 @@ struct NotebookDetailView: View {
         .onChange(of: currentPage?.id) { _, newID in
             guard newID != canvasPageID else { return }
             saveCurrentPage()
-            // The page being left doesn't have to wait out its OCR timer.
-            HandwritingIndexer.shared.flush(modelContext: modelContext)
             loadCurrentPageDrawing()
         }
         // A pull that brings a newer version of *this* page changes its
@@ -400,26 +400,6 @@ struct NotebookDetailView: View {
             }
 
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if currentPage != nil {
-                    Button { withAnimation(Motion.snappy) { showAudioBar.toggle() } } label: {
-                        Image(systemName: "waveform")
-                            .foregroundStyle(audio.isRecording ? Color.red : Color.accentColor)
-                    }
-                    .accessibilityLabel("Record")
-                    .accessibilityValue(audio.isRecording ? "Recording" : (showAudioBar ? "Bar shown" : "Off"))
-                    .help("Record or play audio for this page")
-                }
-
-                if let page = currentPage, page.type != "whiteboard" {
-                    Button { withAnimation(Motion.snappy) { toggleZoomWindow() } } label: {
-                        Image(systemName: "rectangle.and.text.magnifyingglass")
-                            .symbolVariant(zoomWindow.isOn ? .fill : .none)
-                    }
-                    .accessibilityLabel("Zoom Window")
-                    .accessibilityValue(zoomWindow.isOn ? "On" : "Off")
-                    .help("Write in a magnified window")
-                }
-
                 Button {
                     togglePageSidebar()
                 } label: {
@@ -428,12 +408,6 @@ struct NotebookDetailView: View {
                 }
                 .accessibilityLabel("Pages")
                 .help(pageSidebarVisible ? "Hide the page sidebar" : "Show the page sidebar")
-
-                Button { showingPageGrid = true } label: {
-                    Image(systemName: "square.grid.2x2")
-                }
-                .accessibilityLabel("All Pages")
-                .help("All Pages")
 
                 shareMenu
 
@@ -476,6 +450,21 @@ struct NotebookDetailView: View {
 
     private var moreMenu: some View {
         Menu {
+            // Menu rows, not bar buttons: with them on the bar, the drawing
+            // tools were cut off in portrait.
+            Button { showingPageGrid = true } label: { Label("All Pages", systemImage: "square.grid.2x2") }
+            if let page = currentPage {
+                Button { withAnimation(Motion.snappy) { showAudioBar.toggle() } } label: {
+                    Label(showAudioBar ? "Hide Recordings" : "Record Audio", systemImage: "waveform")
+                }
+                if page.type != "whiteboard" {
+                    Button { withAnimation(Motion.snappy) { toggleZoomWindow() } } label: {
+                        Label(zoomWindow.isOn ? "Close Zoom Window" : "Zoom Window",
+                              systemImage: "rectangle.and.text.magnifyingglass")
+                    }
+                }
+            }
+            Divider()
             Menu {
                 if outline.isEmpty {
                     Text("Bookmark or name a page from the page strip's menu to list it here.")
@@ -491,6 +480,8 @@ struct NotebookDetailView: View {
             } label: {
                 Label("Outline", systemImage: "list.bullet.indent")
             }
+            Button { showingRelatedPages = true } label: { Label("Related Pages", systemImage: "square.stack.3d.up") }
+                .disabled(currentPage == nil)
             Button {
                 if let page = currentPage { openReplay(for: page) }
             } label: {
@@ -571,7 +562,14 @@ struct NotebookDetailView: View {
             ReviewView(notebookTitle: notebook.title, queue: reviewQueue())
         }
         .navigationDestination(item: $otherNotebookTarget) { target in
-            NotebookDetailView(notebook: target.notebook, initialPageID: target.pageID)
+            LockedNotebookGate(notebook: target.notebook) {
+                NotebookDetailView(notebook: target.notebook, initialPageID: target.pageID)
+            }
+        }
+        .sheet(isPresented: $showingRelatedPages) {
+            if let page = currentPage {
+                RelatedPagesSheet(pageID: page.id, notebookID: notebook.id) { id in jumpToPage(withID: id) }
+            }
         }
         .sheet(item: $linkNeedingDestination, onDismiss: removeUnfinishedLinks) { link in
             LinkDestinationPickerView(pages: sortedPages, documentsByPageID: documentsByPageID,
@@ -650,7 +648,7 @@ struct NotebookDetailView: View {
         }
         .onChange(of: nodeSetKey, initial: true) { refreshNodeCache() }
         .task(id: goneNodesKey) { await refreshGoneNodes() }
-        .alert("Export", isPresented: Binding(
+        .alert("Linework", isPresented: Binding(
             get: { exportMessage != nil },
             set: { if !$0 { exportMessage = nil } }
         )) {
@@ -658,8 +656,6 @@ struct NotebookDetailView: View {
         } message: {
             Text(exportMessage ?? "")
         }
-        #endif
-        #if targetEnvironment(macCatalyst) || canImport(UIKit)
         #endif
     }
 
@@ -1256,30 +1252,6 @@ struct NotebookDetailView: View {
         DispatchQueue.main.async { proxy.scrollTo(id) }
     }
 
-    /// A page after the current one, on the current paper - the same as
-    /// the page's own "New Page Like This".
-    @ViewBuilder
-    var addPageButton: some View {
-        Button {
-            if let page = currentPage, page.type == "paged" {
-                addPage(like: page)
-            } else {
-                addPage(type: "paged", template: AppSettings.defaultTemplate)
-            }
-            if isCompactWidth { withAnimation(.snappy) { compactSidebarOpen = false } }
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: "plus")
-                    .font(.title3)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.gray.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4])))
-                Text("Add page").font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Add page")
-    }
-
     /// Double-tapping the grabber jumps between the width you had and the
     /// widest, the way a double-click on a window edge does.
     func togglePageSidebarSize() {
@@ -1301,13 +1273,6 @@ struct NotebookDetailView: View {
         }
         loadCurrentPageDrawing()
     }
-
-
-    // MARK: - Document import
-
-
-
-
 
 }
 

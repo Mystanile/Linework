@@ -15,12 +15,12 @@ final class LassoActionsTests: XCTestCase {
         return PKStroke(ink: ink, path: PKStrokePath(controlPoints: points, creationDate: Date()))
     }
 
-    func testRecolouring_changesOnlyTheSelection_andKeepsIDsAndTransparency() {
+    func testRecolouring_changesOnlyTheSelection_andKeepsIDsAndTransparency() throws {
         let highlighter = PKInk(.marker, color: UIColor.yellow.withAlphaComponent(0.4))
         let drawing = PKDrawing(strokes: [line(from: .zero, to: CGPoint(x: 50, y: 0)),
                                           line(from: CGPoint(x: 0, y: 20), to: CGPoint(x: 50, y: 20), ink: highlighter),
                                           line(from: CGPoint(x: 0, y: 40), to: CGPoint(x: 50, y: 40))])
-        let recoloured = InkSelection.recoloring(drawing, indices: [0, 1], to: .red)
+        let recoloured = try XCTUnwrap(InkSelection.recoloringIfChanged(drawing, indices: [0, 1], to: .red))
 
         func rgba(_ color: UIColor) -> [CGFloat] {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

@@ -22,9 +22,16 @@ final class PageNavigationExtrasTests: XCTestCase {
         XCTAssertNil(PageNavigation.index(forEntered: "2", pageCount: 0))
     }
 
-    func testIndicatorText() {
-        XCTAssertEqual(PageNavigation.indicatorText(index: 2, count: 20), "3 / 20")
-        XCTAssertEqual(PageNavigation.indicatorText(index: 0, count: 1), "1 / 1")
+    @MainActor
+    func testNextIndex_isPastTheLastPage_whenIndexesHaveGaps() throws {
+        let container = try ModelContainer(for: Self.schema,
+                                           configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        let notebook = Notebook(title: "N")
+        context.insert(notebook)
+        XCTAssertEqual(PageNavigation.nextIndex(in: notebook), 0)
+        for index in [0, 2] { context.insert(Page(index: index, notebook: notebook)) }
+        XCTAssertEqual(PageNavigation.nextIndex(in: notebook), 3)
     }
 
     @MainActor

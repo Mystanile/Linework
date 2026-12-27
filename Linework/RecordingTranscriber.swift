@@ -35,11 +35,6 @@ nonisolated extension TranscriptSegment {
         return time <= segments[i].end + grace ? i : nil
     }
 
-    /// Where a tap on the segment containing `time` should seek to.
-    static func seekTarget(at time: Double, in segments: [TranscriptSegment]) -> Double? {
-        index(at: time, in: segments).map { segments[$0].start }
-    }
-
     /// Joins words (or any small timed pieces) into sentence-ish segments:
     /// a segment closes at sentence-ending punctuation once it is at least
     /// `minSpan` long, when it would pass `maxSpan`, or after a pause longer
@@ -179,5 +174,4 @@ nonisolated enum RecordingTranscriber {
 extension Recording {
     /// The timed segments, [] when there are none.
     var segments: [TranscriptSegment] { TranscriptSegment.decode(transcriptSegments) }
-    var hasTranscript: Bool { !(transcript ?? "").isEmpty }
 }

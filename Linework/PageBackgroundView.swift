@@ -121,10 +121,6 @@ nonisolated enum PageTemplate {
     /// as fractions of the page.
     static let cornellCueFraction: CGFloat = 0.28
     static let cornellSummaryFraction: CGFloat = 0.2
-    /// White 0.5 at 25% - what `Color.gray.opacity(0.25)` resolved to in
-    /// light mode, which is the ruling everyone has been looking at.
-    static let patternGray: CGFloat = 0.5
-    static let patternAlpha: CGFloat = 0.25
 
     /// Whether `template` puts anything on the page at all.
     static func isEmpty(_ template: String) -> Bool {

@@ -135,9 +135,6 @@ final class BitmapStore<Request: Hashable & Sendable> {
         generation &+= 1
     }
 
-    /// How many bytes are cached right now - the tests watch it.
-    var cachedBytes: Int { bytes }
-
     private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func cost(of image: UIImage) -> Int {

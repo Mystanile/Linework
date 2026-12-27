@@ -701,14 +701,6 @@ nonisolated enum ShapeRecognizer {
         hypot(a.x - b.x, a.y - b.y)
     }
 
-    /// Signed difference between two angles, wrapped into (-π, π].
-    private static func angleDifference(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
-        var delta = a - b
-        while delta > .pi { delta -= 2 * .pi }
-        while delta <= -.pi { delta += 2 * .pi }
-        return delta
-    }
-
     private static func distanceFromSegment(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
         let ab = CGVector(dx: b.x - a.x, dy: b.y - a.y)
         let lengthSquared = ab.dx * ab.dx + ab.dy * ab.dy

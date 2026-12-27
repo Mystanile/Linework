@@ -23,7 +23,6 @@ nonisolated enum AppSettings {
         static let hiddenToolbarItems = "hiddenToolbarItems"
         static let template = "defaultTemplate"
         static let pageStripVisible = "pageStripVisible"
-        static let pageStripHeight = "pageStripHeight"
         static let pageSidebarWidth = "pageSidebarWidth"
         static let appearance = "appearance"
         static let hasSeenOnboarding = "hasSeenOnboarding"
@@ -184,6 +183,10 @@ nonisolated enum AppSettings {
         set { defaults.set(newValue, forKey: Keys.fingerDrawing) }
     }
 
+    /// On by default: handwriting is read for search only when search opens,
+    /// and the hang monitor does not run.
+    static var batterySaver: Bool { defaults.object(forKey: Keys.batterySaver) as? Bool ?? true }
+
     /// Solid, dashed or dotted for snapped shapes: the last one picked.
     static var shapeLineStyle: ShapeLineStyle {
         get { defaults.string(forKey: Keys.shapeLineStyle).flatMap(ShapeLineStyle.init(rawValue:)) ?? .solid }
@@ -193,14 +196,6 @@ nonisolated enum AppSettings {
     /// The tool a fresh canvas should start with, from the user's settings.
     /// Falls back to a black pen at 4pt.
 #if canImport(UIKit)
-    static func initialTool() -> PKInkingTool {
-        // .fixedUIColor, not UIColor(_:) - see its doc comment. A plain
-        // UIColor(Color(hex:)) bridges to a *dynamic* color that silently
-        // re-resolves against dark mode, which is exactly how a "black"
-        // pen ended up drawing white ink.
-        let color = Color(hex: defaultInkColorHex).fixedUIColor
-        return PKInkingTool(inkType(for: defaultToolType), color: color, width: defaultInkWidth)
-    }
 
     static func inkType(for name: String) -> PKInkingTool.InkType {
         switch name {
@@ -230,12 +225,6 @@ nonisolated enum AppSettings {
     static var pageStripVisible: Bool {
         get { defaults.object(forKey: Keys.pageStripVisible) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.pageStripVisible) }
-    }
-
-    /// Unused since the strip became the left sidebar; the key stays.
-    static var pageStripHeight: Double {
-        get { defaults.object(forKey: Keys.pageStripHeight) as? Double ?? 122 }
-        set { defaults.set(newValue, forKey: Keys.pageStripHeight) }
     }
 
     static var pageSidebarWidth: Double {
@@ -269,11 +258,6 @@ nonisolated enum AppSettings {
     static var libraryFolderOrderData: Data {
         get { defaults.data(forKey: Keys.libraryFolderOrder) ?? Data() }
         set { defaults.set(newValue, forKey: Keys.libraryFolderOrder) }
-    }
-
-    static var folderOrder: [UUID: Double] {
-        get { decodeFolderOrder(libraryFolderOrderData) }
-        set { libraryFolderOrderData = encodeFolderOrder(newValue) }
     }
 
     static func decodeFolderOrder(_ data: Data) -> [UUID: Double] {

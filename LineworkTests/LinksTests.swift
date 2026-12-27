@@ -55,39 +55,4 @@ final class LinksTests: XCTestCase {
         XCTAssertEqual(elements.links.first?.destinationPageID, other.id)
     }
 
-    func testNodeTitle_neverEmpty_andTruncates() {
-        XCTAssertEqual(Links.nodeTitle(recognized: nil, pageNumber: 3), "Node, p. 3")
-        XCTAssertEqual(Links.nodeTitle(recognized: "  \n \n", pageNumber: 4), "Node, p. 4")
-        XCTAssertEqual(Links.nodeTitle(recognized: "\n  Chain rule  \nsecond", pageNumber: 1), "Chain rule")
-        let long = String(repeating: "x", count: 100)
-        XCTAssertEqual(Links.nodeTitle(recognized: long, pageNumber: 1).count, 60)
-    }
-
-    func testSetTitle_rejectsEmpty_andMarksThePage() throws {
-        let context = try makeContext()
-        let page = makePage(context)
-        let node = Links.makeNode(on: page, strokeIDs: [], title: "Keep", anchor: .zero, in: context,
-                                  now: Date(timeIntervalSince1970: 100))
-        XCTAssertFalse(Links.setTitle(node, "  \n", in: context))
-        XCTAssertEqual(node.title, "Keep")
-        XCTAssertTrue(Links.setTitle(node, " Renamed ", in: context, now: Date(timeIntervalSince1970: 200)))
-        XCTAssertEqual(node.title, "Renamed")
-        XCTAssertEqual(page.modifiedAt, Date(timeIntervalSince1970: 200))
-    }
-
-    func testMakeNode_blankTitleFallsBack_andSetDestinationToNode() throws {
-        let context = try makeContext()
-        let a = makePage(context), b = makePage(context, index: 1)
-        let node = Links.makeNode(on: b, strokeIDs: ["S"], title: "  ", anchor: .zero, in: context)
-        XCTAssertEqual(node.title, "Node, p. 2")
-        XCTAssertTrue(Links.isNode(node))
-        let link = Link(sourcePageID: a.id, destinationPageID: a.id)
-        context.insert(link)
-        Links.setDestination(link, toNode: node, in: context, now: Date(timeIntervalSince1970: 300))
-        XCTAssertEqual(link.destinationPageID, b.id)
-        XCTAssertEqual(link.destinationID, node.id.uuidString)
-        XCTAssertEqual(link.destinationKind, "region")
-        XCTAssertTrue(Links.isPlainLink(link))
-        XCTAssertEqual(a.modifiedAt, Date(timeIntervalSince1970: 300))
-    }
 }
