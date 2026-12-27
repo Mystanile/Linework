@@ -70,6 +70,14 @@ final class LibraryMapTests: XCTestCase {
         }
     }
 
+    func testSiblingFolders_haveDifferentColours_andKeepThemInside() {
+        let folders = (0..<8).map { MapLibrary.FolderInfo(id: UUID(), name: "F\($0)", parentID: nil) }
+        let library = MapLibrary(folders: folders)
+        let hubs = MapScene.build(library, level: nil).nodes.filter { $0.kind == .folder }
+        XCTAssertEqual(Set(hubs.map(\.hue)).count, 8)
+        for hub in hubs { XCTAssertEqual(MapScene.build(library, level: hub.id).nodes[0].hue, hub.hue) }
+    }
+
     func testSameLibrary_sameLayout() {
         XCTAssertEqual(MapScene.build(library, level: nil), MapScene.build(library, level: nil))
     }

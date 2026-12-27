@@ -70,11 +70,17 @@ nonisolated struct MapScene: Sendable, Equatable {
 
     static let paletteCount = 8
 
-    /// A folder keeps its colour wherever it's drawn.
-    static func hue(for id: UUID) -> Int {
-        var sum = 0
-        for byte in id.uuidString.utf8 { sum = (sum &* 31 &+ Int(byte)) & 0x7fffffff }
-        return sum % paletteCount
+    /// Palette slots for the folders of one parent. A folder's own id picks
+    /// its slot, so it keeps its colour wherever it is drawn; the next free
+    /// slot when a sibling has it already.
+    static func hues(of siblings: [MapLibrary.FolderInfo]) -> [UUID: Int] {
+        var out: [UUID: Int] = [:]
+        for id in siblings.map(\.id).sorted(by: { $0.uuidString < $1.uuidString }) {
+            let wanted = id.uuidString.utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0x7fffffff } % paletteCount
+            let free = (0..<paletteCount).map { (wanted + $0) % paletteCount }.first { !out.values.contains($0) }
+            out[id] = free ?? wanted
+        }
+        return out
     }
 
     static func notebookRadius(pages: Int) -> CGFloat { 8 + min(CGFloat(pages).squareRoot() * 1.4, 8) }
@@ -124,6 +130,7 @@ nonisolated struct MapScene: Sendable, Equatable {
         let direct = library.notebooks.filter { $0.folderID == level }.sorted(by: sortTitle)
         let hubs = library.folders.filter { $0.parentID == level }
             .sorted { ($0.name.lowercased(), $0.id.uuidString) < ($1.name.lowercased(), $1.id.uuidString) }
+        let hubHues = hues(of: hubs)
         var underHub: [UUID: [MapLibrary.NotebookInfo]] = [:]   // every notebook below a hub
         var directOfHub: [UUID: [MapLibrary.NotebookInfo]] = [:]
         for notebook in library.notebooks where notebook.folderID != level && isInside(notebook.folderID) {
@@ -136,7 +143,9 @@ nonisolated struct MapScene: Sendable, Equatable {
         var notebookNode: [UUID: Int] = [:]
         var hubNode: [UUID: Int] = [:]
 
-        let centreHue = level.map(hue(for:)) ?? -1
+        let centreHue = level.flatMap { id in
+            hues(of: library.folders.filter { $0.parentID == folderByID[id]?.parentID })[id]
+        } ?? -1
         let centreR: CGFloat = 34
         let totalInside = direct.count + underHub.values.reduce(0) { $0 + $1.count }
         scene.nodes.append(Node(id: level, kind: .center,
@@ -182,7 +191,7 @@ nonisolated struct MapScene: Sendable, Equatable {
             let centre = CGPoint(x: ring * CGFloat(cos(mid)), y: ring * CGFloat(sin(mid)))
             let inside = underHub[hub.id] ?? []
             let r = hubRadius(notebooks: inside.count)
-            let hueIndex = hue(for: hub.id)
+            let hueIndex = hubHues[hub.id] ?? 0
             let hubIndex = scene.nodes.count
             hubNode[hub.id] = hubIndex
             scene.tree.append(Edge(a: 0, b: hubIndex, weight: 1))
@@ -255,7 +264,7 @@ nonisolated struct MapCamera: Equatable {
         guard !rect.isNull, rect.width > 0, rect.height > 0, size.width > 0, size.height > 0 else { return MapCamera() }
         let w = max(size.width - insets.leading - insets.trailing, 50)
         let h = max(size.height - insets.top - insets.bottom, 50)
-        let scale = min(max(min(w / rect.width, h / rect.height), minScale), 1.6)
+        let scale = min(max(min(w / rect.width, h / rect.height), minScale), 2.2)
         // Shift so the rect sits in the middle of the inset area.
         let dx = (insets.leading - insets.trailing) / 2 / scale
         let dy = (insets.top - insets.bottom) / 2 / scale
@@ -287,13 +296,16 @@ struct LibraryMapView<ItemMenu: View>: View {
     @State private var zoomStart: MapCamera?
     @State private var dropTarget: Int?
     @State private var didStart = false
+    /// Panned or zoomed by hand since the last fit: then new items do not
+    /// move the camera.
+    @State private var cameraMoved = false
 
     private enum GestureMode: Equatable {
         case pan(MapCamera)
         case node(Int, CGPoint)
     }
 
-    private var insets: EdgeInsets { EdgeInsets(top: 64, leading: 24, bottom: selected == nil ? 40 : 150, trailing: 24) }
+    private var insets: EdgeInsets { EdgeInsets(top: 24, leading: 24, bottom: selected == nil ? 100 : 160, trailing: 24) }
 
     var body: some View {
         GeometryReader { geo in
@@ -303,9 +315,10 @@ struct LibraryMapView<ItemMenu: View>: View {
                     .gesture(dragGesture, including: .all)
                     .simultaneousGesture(magnifyGesture)
                     .simultaneousGesture(tapGesture)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityChildren { accessibilityNodes }
-                    .accessibilityLabel("Library map")
+                    .accessibilityHidden(true)
+                // For VoiceOver: the canvas is one picture. Not laid out
+                // while a finger moves the map.
+                if gesture == nil && zoomStart == nil { accessibilityNodes }
                 overlayChrome
             }
             .onAppear {
@@ -320,7 +333,10 @@ struct LibraryMapView<ItemMenu: View>: View {
             }
         }
         .background(MapCanvas.background)
-        .onChange(of: library) { _, _ in rebuild(fit: false) }
+        .onChange(of: library) { _, _ in
+            rebuild(fit: false)
+            if !cameraMoved { refit() }
+        }
     }
 
     private var dragging: (index: Int, at: CGPoint)? {
@@ -341,16 +357,28 @@ struct LibraryMapView<ItemMenu: View>: View {
         return out
     }
 
+    /// All at the bottom: the library's navigation bar takes touches in a
+    /// strip below what it draws, so a button up there never got its taps.
     private var overlayChrome: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
+        VStack(spacing: 12) {
+            Spacer()
+            if let selected, scene.nodes.indices.contains(selected), scene.nodes[selected].kind == .notebook {
+                notebookCard(scene.nodes[selected])
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else {
+                Text(hint)
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            HStack(spacing: 8) {
                 breadcrumbs
                 if let level { itemMenu(level).accessibilityLabel("Folder Actions") }
                 Spacer(minLength: 8)
-                Button { withAnimation(.snappy) { camera = .fitting(scene.bounds, in: size, insets: insets) } } label: {
+                Button { refit() } label: {
                     Image(systemName: "scope")
                         .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white.opacity(0.85))
@@ -358,27 +386,16 @@ struct LibraryMapView<ItemMenu: View>: View {
                 .environment(\.colorScheme, .dark)
                 .accessibilityLabel("Fit map")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            Spacer()
-            if let selected, scene.nodes.indices.contains(selected), scene.nodes[selected].kind == .notebook {
-                notebookCard(scene.nodes[selected])
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .padding(16)
-            } else {
-                Text(hint)
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .padding(.bottom, 14)
-            }
         }
+        .padding(16)
     }
 
     private func itemMenu(_ id: UUID) -> some View {
         Menu { menu(id) } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 18))
-                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
         .foregroundStyle(.white.opacity(0.85))
     }
@@ -389,18 +406,15 @@ struct LibraryMapView<ItemMenu: View>: View {
     }
 
     private var breadcrumbs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
+        HStack(spacing: 4) {
                 crumb("Library", id: nil, isLast: path.isEmpty)
                 ForEach(Array(path.enumerated()), id: \.element.id) { i, folder in
                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.white.opacity(0.4))
                     crumb(folder.name.isEmpty ? "Untitled Folder" : folder.name, id: folder.id, isLast: i == path.count - 1)
                 }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 12)
+        .frame(height: 44)
         .background(.ultraThinMaterial.opacity(0.6), in: Capsule())
         .environment(\.colorScheme, .dark)
     }
@@ -457,14 +471,20 @@ struct LibraryMapView<ItemMenu: View>: View {
         return parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
     private var accessibilityNodes: some View {
         ForEach(Array(scene.nodes.enumerated()), id: \.offset) { i, node in
             if node.kind != .center {
-                Button(node.kind == .folder ? "Folder \(node.title), \(node.count) notebooks"
-                       : "Notebook \(node.title), \(node.count) pages") { activate(i) }
+                let unit = node.kind == .folder ? "notebook" : "page"
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .accessibilityElement()
+                    .accessibilityLabel("\(node.kind == .folder ? "Folder" : "Notebook") \(node.title), \(node.count) \(unit)\(node.count == 1 ? "" : "s")")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { activate(i) }
+                    .position(camera.screen(node.position, in: size))
             }
         }
+        .allowsHitTesting(false)
     }
 
     // MARK: Gestures
@@ -482,6 +502,7 @@ struct LibraryMapView<ItemMenu: View>: View {
                 switch gesture {
                 case .pan(let start)?:
                     guard zoomStart == nil else { return }
+                    cameraMoved = true
                     camera.center = CGPoint(x: start.center.x - value.translation.width / start.scale,
                                             y: start.center.y - value.translation.height / start.scale)
                 case .node(let i, _)?:
@@ -514,6 +535,7 @@ struct LibraryMapView<ItemMenu: View>: View {
         MagnifyGesture()
             .onChanged { value in
                 let start = zoomStart ?? camera
+                cameraMoved = true
                 if zoomStart == nil { zoomStart = camera }
                 let anchor = CGPoint(x: value.startAnchor.x * size.width, y: value.startAnchor.y * size.height)
                 let pinned = start.world(anchor, in: size)
@@ -573,6 +595,7 @@ struct LibraryMapView<ItemMenu: View>: View {
     private func go(to folder: UUID?, zoomingIn: Bool) {
         let from = level
         level = folder
+        cameraMoved = false
         selected = nil
         scene = MapScene.build(library, level: folder)
         let fit = MapCamera.fitting(scene.bounds, in: size, insets: insets)
@@ -585,6 +608,11 @@ struct LibraryMapView<ItemMenu: View>: View {
             camera = MapCamera(center: anchor, scale: min(fit.scale * 2.5, MapCamera.maxScale))
         }
         withAnimation(.spring(duration: 0.55, bounce: 0.12)) { camera = fit }
+    }
+
+    private func refit() {
+        cameraMoved = false
+        withAnimation(.snappy) { camera = .fitting(scene.bounds, in: size, insets: insets) }
     }
 
     private func rebuild(fit: Bool) {

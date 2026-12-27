@@ -293,7 +293,7 @@ struct LibraryView: View {
 
     private var libraryContent: some View {
         Group {
-        if isMap {
+        if isMap && !(allFolders.isEmpty && allNotebooks.isEmpty) {
             libraryMap
         } else if arrangeActive {
             arrangeList
@@ -527,6 +527,9 @@ struct LibraryView: View {
                 endArranging()
                 endSelecting()
             }
+            // The map is dark in both appearances, so its bar is too.
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     private var sortMenu: some View {
