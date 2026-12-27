@@ -44,13 +44,13 @@ Currently flat — all Swift files sit in `Linework/`. Don't reorganize as a sid
 
 **Pages and content:** `NotebookDetailView` (1,156, plus 7 `NotebookDetailView+*.swift` files split out Oct 10, 2026), `PageElementsOverlayView` (237), `PageBackgroundView` (+ `PageTemplate`, the one ruling renderer), `PageThumbnailView` (+ `PageThumbnailRenderer`), `PageRenderer`, `ImportedArtwork`, `ImportedPageBackgroundView` (+ `ArtworkRenderer`), `ImportedFileType` (header sniffing), `BitmapStore` (+ `PageBitmaps`), `ImageCropOverlay`, `ImageAdjustOverlay`, `ImageAdjustToolbar`, `StickerPickerView`, `LinkDestinationPickerView`
 
-**Library:** `LibraryView` (516), `LibraryCells`, `FolderPickerView`, `TutorialNotebookFactory` (303)
+**Library:** `LibraryView`, `LibraryMapView` (the Map: pure `MapScene` layout + one `Canvas`), `LibraryCells`, `FolderPickerView`, `TutorialNotebookFactory`
 
 **Data:** `Models`, `FileStore`, `DrawingStore`, `StrokeCodec` (neutral ink format + `StrokeIDMap`), `TrashRetention` (the 30-day sweep — the only `removeItem` on a payload), `AppSettings`
 
 **Sync:** `SyncEngine`, `SyncEnvironment`, `SyncFolder`, `SyncModels`, `SyncDebouncer`, `SyncFolderWatcher`, `SyncDiagnostics` (debug) — folder layout is documented at the top of `SyncModels.swift`
 
-**Search:** `HandwritingRecognizer` (133), `SearchIndex`, `SearchResultsView` (132)
+**Search:** `HandwritingRecognizer`, `SearchIndexer` (the only background OCR; idle while Battery Saver is on), `SearchIndex`, `SemanticIndex`, `SearchResultsView`, `RelatedPagesSheet`
 
 **App shell:** `LineworkApp`, `ContentView`, `LineworkWindowView`, `SettingsView`, `OnboardingView`, `LoginView`, `ShareSheet`, `Color+Hex`, `Diagnostics` (crash reports, `AppLog`, the main-thread watchdog — hangs past 3 s with a stack, stalls past 400 ms with the last checkpoint — and Export Diagnostics)
 
@@ -76,7 +76,7 @@ Currently flat — all Swift files sit in `Linework/`. Don't reorganize as a sid
 - Entitlements carry only self-declarable sandbox keys so free-account signing works. CloudKit/Sign-in-with-Apple/push stay parked in `Linework.entitlements.paid-account-backup`.
 - Document files live on disk; SwiftData holds metadata and references.
 - Mac Catalyst as the second target, full editing, not view-only.
-- ~~AI features stay behind a stub. No network AI calls in v1.~~ **Changed by the user Nov 2, 2026:** an AI study helper may call Featherless (text) and ElevenLabs (voice), opt-in and off by default, with the user's own API keys in the Keychain. Nothing leaves the device unless the user asks for that specific action. No key ships in the app.
+- No AI features. The user had the AI study helper removed in Dec 2026.
 - `AnyView` is an accepted escape hatch for recursive `some View` compiler errors (see `FolderPickerView`).
 - **`Page.recognizedTextCache` / `ocrUpdatedAt` never bump `Page.modifiedAt`.** They are derived data and merge on their own (newest `ocrUpdatedAt` wins). A background OCR pass on one device must never out-rank a real stroke on another. (Decided Sept 12, 2026.)
 - **Same-page concurrent edits keep both versions.** Per-page last-writer-wins picks what the page shows, but the losing ink goes to `trash/` and is recoverable, never discarded. Tasks 5 and 11 are designed together for this. (Decided Sept 12, 2026.)
@@ -172,7 +172,7 @@ Detail and exit criteria in `Docs/PROJECT_PLAN.md`.
 |---|---|---|
 | **M0** | Correctness | ✅ Done Sept 25, 2026. Tests, sync rewrite, storage cleanup, ink format. |
 | **M1** | Parity Floor (current: only the iPad checks are left) | Real PDF annotation, shape tool rebuild, fill tool, lasso-to-text, per-page templates, favorites, note lock |
-| **M2** | The Graph (started on `m2-graph`) | Nodes, links, backlinks, graph canvas, ink transclusion |
+| **M2** | The Graph | Links, backlinks, tags, the library Map. Nodes and transclusion were dropped by the user |
 | **M3** | Time & Voice | Stroke timeline, replay, audio, transcription, stroke-bound playback |
 | **M4** | Recall | Semantic search, cloze on ink, spaced repetition, math |
 | **M5** | Switch Costs & Reach | Importers, iPhone, Mac polish, App Intents, Pencil Pro |
@@ -211,5 +211,5 @@ Status, the Handoff, and the list "Owed on the iPad before M1 exits" are in `PLA
 - Rewriting the fill tool again without instrumenting it first
 - Reorganizing the file layout as a side effect of unrelated work
 - Starting a new milestone before the current one's exit criteria are met
-- Network AI calls in v1
+- Any network AI call
 - Anything from the §5 non-goals list in `PROJECT_PLAN.md`

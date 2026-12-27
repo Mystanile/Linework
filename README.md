@@ -8,6 +8,7 @@ Swift, SwiftUI, PencilKit, SwiftData, Vision and PDFKit. No third-party packages
 
 - Pens, highlighter, erasers, lasso, fill, and rough shapes that snap into clean ones
 - Folders, notebooks, whiteboard pages, tags, and links between pages with backlinks
+- A map of the library: folders with their notebooks around them, and lines between notebooks that link to each other
 - PDF import, image import and document scans, with ink on top
 - Search in typed text, PDFs, photos, handwriting and recordings
 - Audio recording with a transcript
@@ -21,7 +22,7 @@ Swift, SwiftUI, PencilKit, SwiftData, Vision and PDFKit. No third-party packages
 - **Synced files are named by the hash of their content.** A half-downloaded file does not match its name, so the app waits for the rest and does not overwrite good ink.
 - **The folder is the real copy of the notes.** The database is only an index, and the app can rebuild it from the folder. This also avoids CloudKit, which needs a paid developer account.
 - **Ink has its own documented format.** Apple's `PKDrawing` is only a cache, so another program can read the notes without PencilKit.
-- **Handwriting search runs on the device.** Reading ink is slow, so it runs in the background and skips pages that did not change.
+- **Handwriting search runs on the device.** Reading ink is slow, so it skips pages that did not change. With Battery Saver on (the default), it runs only when you open search.
 - **Heavy work stays off the main thread.** The project runs code on the main thread by default, and at first that included all of sync. It froze the iPad app until iPadOS closed it. A test now checks which thread sync uses.
 - **Ink images are drawn one at a time.** Drawing many page previews at once made PencilKit lock up on a real iPad, but never in the simulator. They now share one queue.
 
