@@ -20,74 +20,7 @@ import CoreGraphics
 /// modification date against `Page.ocrUpdatedAt`. Unchanged pages keep their
 /// cached text and cost nothing on later searches.
 
-/// Debounces handwriting recognition so it doesn't run on every autosave.
-///
-/// OCR used to be awaited inside the 1-second autosave: renders the page at
-/// 2x, composites it and runs a full `VNRecognizeTextRequest` over it. That
-/// is a Vision pass per second for as long as someone keeps writing - all
-/// of it thrown away by the next stroke, and enough CPU and transient
-/// memory to cause the stutter (and the memory warnings that empty the
-/// bitmap caches) it was supposed to stay clear of.
-///
-/// One timer per page, so turning to another page doesn't cancel the OCR
-/// the page you left still owes. Nothing here is on the drawing path: the
-/// recognition itself is `nonisolated async` and runs on the global
-/// executor.
-@MainActor
-final class HandwritingIndexer {
-    static let shared = HandwritingIndexer()
-
-    /// Long enough to mean "put the pencil down". Leaving the page or the
-    /// app reads it at once (`flush`), so this only covers a page left
-    /// open and idle. It was 12 s, which is a pause to listen in a lecture:
-    /// a full-page render and an accurate Vision pass ran in every one of
-    /// those pauses, and the iPad ran hot (Nov 9, 2026).
-    static let delay: TimeInterval = 60
-
-    private var tasks: [UUID: Task<Void, Never>] = [:]
-    /// The page each pending timer is for, so `flush` can run them now
-    /// rather than dropping them.
-    private var pending: [UUID: Page] = [:]
-
-    /// Restarts `page`'s timer. Safe to call on every edit.
-    func schedule(_ page: Page, modelContext: ModelContext, delay: TimeInterval = HandwritingIndexer.delay) {
-        let pageID = page.id
-        tasks[pageID]?.cancel()
-        pending[pageID] = page
-        tasks[pageID] = Task { [weak self] in
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-            }
-            await HandwritingRecognizer.refreshOCR(for: page, modelContext: modelContext)
-            self?.tasks[pageID] = nil
-            self?.pending[pageID] = nil
-        }
-    }
-
-    /// Runs whatever is waiting, now. Leaving a page or going to the
-    /// background is a better moment for it than most - and it means a
-    /// page you wrote on and walked away from is still indexed.
-    func flush(modelContext: ModelContext) {
-        for (_, page) in pending {
-            schedule(page, modelContext: modelContext, delay: 0)
-        }
-    }
-}
-
-
 nonisolated enum HandwritingRecognizer {
-    /// Recognizes the text in a page's ink. Returns nil when there is no
-    /// drawing, it's blank, or recognition finds nothing. Runs the Vision
-    /// request off the main actor so the UI never hangs on a search.
-    static func ocrText(forPageID pageID: UUID) async -> String? {
-#if canImport(UIKit)
-        guard let lines = await recognizeLines(forPageID: pageID) else { return nil }
-        return lines.map(\.text).joined(separator: " ")
-#else
-        return nil
-#endif
-    }
 
 #if canImport(UIKit)
     /// The page's recognized lines with their rects in drawing coordinates.
@@ -292,11 +225,12 @@ nonisolated enum HandwritingRecognizer {
         // expensive Vision pass on it every single time search is opened.
         // Pages left nil by the dark-mode render bug still get their one
         // retry, then settle. SearchIndex already ignores empty text.
+        let started = Date()   // ink saved while Vision runs is newer than this
         let text = await recognizeAndStash(pageID: page.id, inkModified: modDate)
         // The page can be deleted by a sync pull while Vision runs.
         guard page.modelContext != nil, !page.isDeleted else { return }
         page.recognizedTextCache = text
-        page.ocrUpdatedAt = Date()
+        page.ocrUpdatedAt = started
         do {
             try modelContext.save()
         } catch {

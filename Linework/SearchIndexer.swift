@@ -31,26 +31,24 @@ actor SearchOCRStore {
         let states = ((try? modelContext.fetch(all)) ?? []).map {
             PageOCRState(id: $0.id, ocrUpdatedAt: $0.ocrUpdatedAt, hasCache: !missing.contains($0.id))
         }
-        return SearchIndexer.staleIDs(in: states, now: Date())
+        return SearchIndexer.staleIDs(in: states)
     }
 
     /// Recognizes one page and stages the result in this context. Returns
-    /// true when something was written (not yet saved - see `save`). Skips a
-    /// page whose ink changed within `settleInterval`: that is the open
-    /// page's, and `HandwritingIndexer`'s debounce handles it.
+    /// true when something was written (not yet saved - see `save`).
     func refresh(pageID: UUID) async -> Bool {
-        guard let modified = DrawingStore.live.inkModifiedDate(forPageID: pageID),
-              SearchIndexer.isSettled(inkModified: modified, now: Date()) else { return false }
+        guard let modified = DrawingStore.live.inkModifiedDate(forPageID: pageID) else { return false }
         var descriptor = FetchDescriptor<Page>(predicate: #Predicate<Page> { $0.id == pageID })
         descriptor.fetchLimit = 1
         guard let page = (try? modelContext.fetch(descriptor))?.first,
               SearchIndexer.needsOCR(inkModified: modified, ocrUpdatedAt: page.ocrUpdatedAt,
                                      hasCache: page.recognizedTextCache != nil) else { return false }
+        let started = Date()   // ink saved while Vision runs is newer than this
         let text = await HandwritingRecognizer.recognizeAndStash(pageID: pageID, inkModified: modified)
         // A sync pull can delete the page while Vision runs.
         guard page.modelContext != nil, !page.isDeleted else { return false }
         page.recognizedTextCache = text
-        page.ocrUpdatedAt = Date()
+        page.ocrUpdatedAt = started
         return true
     }
 
@@ -73,13 +71,14 @@ actor SearchOCRStore {
 /// the user.
 ///
 /// It walks pages whose ink is newer than `ocrUpdatedAt` (or that were never
-/// recognized), one at a time, pausing between pages. Started at launch
-/// (after a short delay), whenever the app becomes active, and when the
-/// search screen opens; stopped when the app goes to the background.
+/// recognized), one at a time, pausing between pages. Started when the
+/// search screen opens and, with Battery Saver off, at launch (after a
+/// short delay), whenever the app becomes active and when the last notebook
+/// closes; stopped when the app goes to the background.
 ///
 /// Invariant 10: it does not run while a notebook is open
-/// (`notebookOpened` / `notebookClosed`; the open page is
-/// `HandwritingIndexer`'s), the stale list and the OCR writes live on a
+/// (`notebookOpened` / `notebookClosed`), so nothing is recognized while
+/// you write. The stale list and the OCR writes live on a
 /// background context (`SearchOCRStore`), and every ink render goes through
 /// `InkRenderQueue` with the drawing already decoded. This class only
 /// sequences them.
@@ -88,14 +87,6 @@ actor SearchOCRStore {
 final class SearchIndexer {
     static let shared = SearchIndexer()
 
-    /// True while somebody is actively drawing on a canvas; the indexer waits
-    /// rather than competing with the pencil. Nothing sets it yet; the
-    /// notebook-open gate and the per-page recency check cover it.
-    static var isInkActive = false
-
-    /// Ink changed this recently belongs to `HandwritingIndexer`'s debounce,
-    /// not to a background pass.
-    nonisolated static let settleInterval: TimeInterval = 15
     nonisolated static let launchDelay: Duration = .seconds(5)
     nonisolated static let pageGap: Duration = .seconds(1)
 
@@ -126,7 +117,7 @@ final class SearchIndexer {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
                                             object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.requestRun() }
+            MainActor.assumeIsolated { self?.requestBackgroundRun() }
         })
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                                             object: nil, queue: .main) { [weak self] _ in
@@ -135,8 +126,13 @@ final class SearchIndexer {
 #endif
         Task { [weak self] in
             try? await Task.sleep(for: SearchIndexer.launchDelay)
-            self?.requestRun()
+            self?.requestBackgroundRun()
         }
+    }
+
+    /// A pass nobody is waiting for: not with Battery Saver on.
+    private func requestBackgroundRun() {
+        if !AppSettings.batterySaver { requestRun() }
     }
 
     /// A notebook screen appeared: pause any pass until all are gone.
@@ -144,9 +140,11 @@ final class SearchIndexer {
         openNotebookCount += 1
     }
 
-    /// A notebook screen went away. A paused pass resumes by itself.
+    /// A notebook screen went away. A paused pass resumes by itself; the
+    /// pages just written get one if none was running.
     func notebookClosed() {
         openNotebookCount = max(0, openNotebookCount - 1)
+        if openNotebookCount == 0 { requestBackgroundRun() }
     }
 
     /// Starts a pass unless one is already running. Cheap to call often. A
@@ -185,10 +183,10 @@ final class SearchIndexer {
                             cancelled: Task.isCancelled)
     }
 
-    /// Waits while a notebook is open or ink is active. False when the pass
+    /// Waits while a notebook is open. False when the pass
     /// went stale meanwhile.
     private func waitUntilQuiet(_ mine: Int) async -> Bool {
-        while isCurrent(mine), openNotebookCount > 0 || Self.isInkActive {
+        while isCurrent(mine), openNotebookCount > 0 {
             try? await Task.sleep(for: .seconds(1))
         }
         return isCurrent(mine)
@@ -216,7 +214,7 @@ final class SearchIndexer {
 
         for id in stale {
             guard isCurrent(mine) else { break }
-            if openNotebookCount > 0 || Self.isInkActive {
+            if openNotebookCount > 0 {
                 await flush()
                 guard await waitUntilQuiet(mine) else { break }
             }
@@ -240,7 +238,7 @@ final class SearchIndexer {
         pendingCount += photos.count
         for ref in photos {
             guard isCurrent(mine) else { break }
-            if openNotebookCount > 0 || Self.isInkActive {
+            if openNotebookCount > 0 {
                 guard await waitUntilQuiet(mine) else { break }
             }
             let wrote = await HandwritingRecognizer.recognizeAndCachePhoto(fileRef: ref)
@@ -272,7 +270,7 @@ final class SearchIndexer {
         var computed = 0
         for id in pageIDs {
             guard isCurrent(mine) else { break }
-            if openNotebookCount > 0 || Self.isInkActive {
+            if openNotebookCount > 0 {
                 guard await waitUntilQuiet(mine) else { break }
             }
             var descriptor = FetchDescriptor<Page>(predicate: #Predicate<Page> { $0.id == id })
@@ -301,11 +299,6 @@ final class SearchIndexer {
         passGeneration == currentGeneration && !cancelled
     }
 
-    /// Ink not written to within `settleInterval`: safe for a background pass.
-    nonisolated static func isSettled(inkModified: Date, now: Date) -> Bool {
-        now.timeIntervalSince(inkModified) >= settleInterval
-    }
-
     /// Mirrors the skip test in `HandwritingRecognizer.refreshOCR`: a page
     /// needs recognition when it has ink and either was never recognized or
     /// the ink is newer than the last recognition.
@@ -325,14 +318,12 @@ final class SearchIndexer {
         }
     }
 
-    /// The ids among `states` whose ink needs recognition, skipping pages
-    /// written to in the last `settleInterval`. Stats files, so it is only
+    /// The ids among `states` whose ink needs recognition. Stats files, so it is only
     /// called from `SearchOCRStore`, never the main actor.
-    nonisolated static func staleIDs(in states: [PageOCRState], now: Date) -> [UUID] {
+    nonisolated static func staleIDs(in states: [PageOCRState]) -> [UUID] {
         let store = DrawingStore.live
         return states.compactMap { state -> UUID? in
             let modified = store.inkModifiedDate(forPageID: state.id)
-            if let modified, !isSettled(inkModified: modified, now: now) { return nil }
             return needsOCR(inkModified: modified, ocrUpdatedAt: state.ocrUpdatedAt,
                             hasCache: state.hasCache) ? state.id : nil
         }
