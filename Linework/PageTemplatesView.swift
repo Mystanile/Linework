@@ -151,6 +151,8 @@ enum PageTemplates {
             try context.save()
         } catch {
             AppLog.note("templates", "Failed to save imported templates: \(error)")
+            made.forEach(context.delete)
+            return 0
         }
         return made.count
     }

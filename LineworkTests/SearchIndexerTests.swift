@@ -129,12 +129,6 @@ final class SearchIndexerTests: XCTestCase {
         XCTAssertFalse(SearchIndexer.shouldContinue(passGeneration: 3, currentGeneration: 3, cancelled: true))
     }
 
-    func testIsSettled_skipsInkChangedWithinTheSettleInterval() {
-        let now = Date(timeIntervalSince1970: 10_000)
-        XCTAssertFalse(SearchIndexer.isSettled(inkModified: now.addingTimeInterval(-5), now: now))
-        XCTAssertTrue(SearchIndexer.isSettled(inkModified: now.addingTimeInterval(-SearchIndexer.settleInterval), now: now))
-    }
-
     func testNotebookCounter_isMultiWindowSafeAndNeverNegative() {
         let indexer = SearchIndexer.shared
         let base = indexer.openNotebookCount

@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 #if canImport(UIKit)
 import PencilKit
+import SwiftData
 #endif
 
 /// Reads and writes a page's ink. The one place ink bytes touch disk, and
@@ -102,6 +103,16 @@ nonisolated struct DrawingStore {
 #if canImport(UIKit)
     /// The page's saved ink, or `nil` if there is none.
     func load(pageID: UUID) -> PKDrawing? {
+        // A save still on its way to disk is newer than any file here.
+        // Without this, turning a page and straight back showed the file
+        // the save was about to replace, and the next stroke saved that
+        // old ink over the new (invariant 1).
+        if let unwritten = ids.unwritten(for: pageID) {
+            guard unwritten.failed, InkStamp(of: pageID, in: self) != unwritten.record else { return unwritten.drawing }
+            // The save failed, and since then sync put a newer record here.
+            // The record shows; the unsaved ink goes to the trash.
+            trashStranded(pageID: pageID)
+        }
         // A save can land between reading the record and storing its ids.
         // Everything below that writes acts only if none did.
         let landed = ids.savesLanded(for: pageID)
@@ -182,9 +193,20 @@ nonisolated struct DrawingStore {
                                          pageID: UUID) -> Task<Result<String, Error>, Never> {
         // The ticket is taken here, at the call, not when the task runs:
         // detached tasks start in any order.
+        store.trashStranded(pageID: pageID)
         let ticket = store.ids.ticket(for: pageID)
+        store.ids.setUnwritten(drawing, ticket: ticket, for: pageID)
         return Task.detached(priority: .userInitiated) {
-            Result { try store.save(drawing, pageID: pageID, ticket: ticket) }
+            // A failed save stays readable from memory: it is the only
+            // copy of that ink.
+            do {
+                let name = try store.save(drawing, pageID: pageID, ticket: ticket)
+                store.ids.clearUnwritten(through: ticket, for: pageID)
+                return .success(name)
+            } catch {
+                store.ids.markFailed(ticket, record: InkStamp(of: pageID, in: store), for: pageID)
+                return .failure(error)
+            }
         }
     }
 
@@ -204,8 +226,33 @@ nonisolated struct DrawingStore {
     /// name to keep in `Page.drawingFileRef`.
     @discardableResult
     func save(_ drawing: PKDrawing, pageID: UUID) throws -> String {
-        try save(drawing, pageID: pageID, ticket: ids.ticket(for: pageID))
+        trashStranded(pageID: pageID)
+        let ticket = ids.ticket(for: pageID)
+        let name = try save(drawing, pageID: pageID, ticket: ticket)
+        ids.clearUnwritten(through: ticket, for: pageID)
+        return name
     }
+
+    /// Saves again every page whose last save failed, also pages that are no
+    /// longer on screen. The ink is only in memory until this works. Blocking,
+    /// but there is nothing to do unless a save failed.
+    @MainActor
+    func retryFailedSaves(in context: ModelContext) {
+        let failed = ids.failedPages
+        guard !failed.isEmpty else { return }
+        for id in failed {
+            trashStranded(pageID: id)
+            guard let unwritten = ids.unwritten(for: id), InkStamp(of: id, in: self) == unwritten.record,
+                  let page = try? context.fetch(FetchDescriptor<Page>(predicate: #Predicate { $0.id == id })).first,
+                  let name = try? save(unwritten.drawing, pageID: id) else { continue }
+            page.drawingFileRef = name
+            page.markModified()
+        }
+        do { try context.save() } catch { AppLog.note("save", "retry metadata: \(error)") }
+    }
+
+    /// True while a background save of this page has not reached the disk.
+    func hasUnwrittenInk(pageID: UUID) -> Bool { ids.unwritten(for: pageID) != nil }
 
     /// A save that loses to any save of the same page asked for after it,
     /// whichever runs first. Two background saves of one page used to land
@@ -219,6 +266,21 @@ nonisolated struct DrawingStore {
             ids.set(map, for: pageID)
         }
         return Self.fileName(for: pageID)
+    }
+
+    /// Ink of a failed save that a newer record has since replaced goes to
+    /// the trash. If that fails too (disk still full) it stays in memory, and
+    /// the next load or save of the page tries again before replacing it.
+    // ponytail: memory holds one failed drawing per page. A save asked for
+    // while the disk is still full replaces it; keep a list if that happens.
+    private func trashStranded(pageID: UUID) {
+        guard let unwritten = ids.unwritten(for: pageID), unwritten.failed,
+              InkStamp(of: pageID, in: self) != unwritten.record else { return }
+        var map = StrokeIDMap()
+        let file = url("\(pageID.uuidString)-unsaved.strokes")
+        guard (try? writeAtomically(StrokeCodec.encode(unwritten.drawing, ids: &map), to: file)) != nil,
+              Self.moveToTrash(file, tag: "conflict") else { return }
+        ids.clearUnwritten(through: unwritten.ticket, for: pageID)
     }
 
     /// `cacheIsOnDisk`: the `.drawing` file already holds exactly this
@@ -311,10 +373,11 @@ nonisolated struct DrawingStore {
     /// What deleting a page does to its ink: the record and the cache go
     /// to `trash/`; the key is just a cache key and is dropped.
     func trashDrawing(forPageID pageID: UUID) {
+        // First, so a save still in flight can't write the file back.
+        ids.forget(pageID)
         Self.moveToTrash(fileURL(for: pageID), tag: "deleted")
         Self.moveToTrash(cacheURL(for: pageID), tag: "deleted")
         try? FileManager.default.removeItem(at: keyURL(for: pageID))
-        ids.forget(pageID)
     }
 
     /// Same for any other payload this page owned (an imported PDF or
@@ -370,10 +433,56 @@ nonisolated final class StrokeIDCache {
         maps[pageID] = map
     }
 
+    /// The page was deleted: drops its ids and voids every save asked for
+    /// so far. Waits for one that is mid-write, so its file is there to trash.
     func forget(_ pageID: UUID) {
+        writeLock.lock(); defer { writeLock.unlock() }
         lock.lock(); defer { lock.unlock() }
         maps[pageID] = nil
+        written[pageID] = issued[pageID]
+#if canImport(UIKit)
+        unwritten[pageID] = nil
+#endif
     }
+
+#if canImport(UIKit)
+    /// The newest drawing handed to a background save that is not on disk yet.
+    struct Unwritten {
+        var ticket: Int
+        var drawing: PKDrawing
+        /// The save failed; `record` is what was on disk then.
+        var failed = false
+        var record: InkStamp?
+    }
+    private var unwritten: [UUID: Unwritten] = [:]
+
+    func unwritten(for pageID: UUID) -> Unwritten? {
+        lock.lock(); defer { lock.unlock() }
+        return unwritten[pageID]
+    }
+
+    var failedPages: [UUID] {
+        lock.lock(); defer { lock.unlock() }
+        return unwritten.filter(\.value.failed).map(\.key)
+    }
+
+    func markFailed(_ ticket: Int, record: InkStamp?, for pageID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        guard unwritten[pageID]?.ticket == ticket else { return }
+        unwritten[pageID]?.failed = true
+        unwritten[pageID]?.record = record
+    }
+
+    func setUnwritten(_ drawing: PKDrawing, ticket: Int, for pageID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if ticket > (unwritten[pageID]?.ticket ?? 0) { unwritten[pageID] = Unwritten(ticket: ticket, drawing: drawing) }
+    }
+
+    func clearUnwritten(through ticket: Int, for pageID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if let pending = unwritten[pageID], pending.ticket <= ticket { unwritten[pageID] = nil }
+    }
+#endif
 
     // Save order: `issued` under `lock`, `written` under `writeLock`.
     private var issued: [UUID: Int] = [:]

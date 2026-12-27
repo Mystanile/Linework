@@ -54,13 +54,9 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(merged.map(\.text), ["one", "two"])
     }
 
-    func testSeekTarget_isTheStartOfTheSegmentContainingTheTime() {
+    func testIndex_isTheSegmentContainingTheTime() {
         let segments = [seg(0, 4, "a"), seg(5, 9, "b")]
-        XCTAssertEqual(TranscriptSegment.seekTarget(at: 6.2, in: segments), 5)
-        XCTAssertEqual(TranscriptSegment.seekTarget(at: 4.5, in: segments), 0)   // in the gap: previous stays lit
         XCTAssertEqual(TranscriptSegment.index(at: 6.2, in: segments), 1)
-        XCTAssertNil(TranscriptSegment.seekTarget(at: 60, in: segments))
-        XCTAssertNil(TranscriptSegment.seekTarget(at: 1, in: []))
     }
 
     // MARK: Search

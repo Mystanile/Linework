@@ -54,8 +54,8 @@ enum NotebookImport {
 
     /// A new notebook in `folder`, made from a PDF (one page per PDF page)
     /// or an image (one page). The notebook is named after the file.
-    /// Returns nil, and writes nothing to the library, when the file is
-    /// neither.
+    /// Returns nil, and adds nothing to the library, when the file is
+    /// neither or the library could not be saved.
     static func makeNotebook(from data: Data, fileName: String, in folder: Folder?,
                              context: ModelContext) async -> Notebook? {
         guard let kind = ImportedFileType.of(data) else { return nil }
@@ -75,6 +75,8 @@ enum NotebookImport {
             try context.save()
         } catch {
             AppLog.note("import", "Failed to save the imported notebook: \(error)")
+            context.delete(notebook)
+            return nil
         }
         return notebook
     }

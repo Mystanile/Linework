@@ -54,10 +54,6 @@ enum Palette {
     static let separator = Color.primary.opacity(0.08)
     /// Selection ring around a chosen swatch or card.
     static let selectionRing = Color.accentColor
-    /// Edge colours in the graph, by link kind.
-    static let edgeExplicit = Color.accentColor
-    static let edgeMention = Color.accentColor.opacity(0.55)
-    static let edgeTag = Color.secondary.opacity(0.5)
 }
 
 enum Typography {

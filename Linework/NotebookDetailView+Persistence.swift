@@ -110,22 +110,26 @@ extension NotebookDetailView {
     /// is going to the background and may be suspended before a background
     /// write would land (invariant 1). Everywhere else the write goes off
     /// the main thread.
-    func saveCurrentPage(force: Bool = false, blocking: Bool = false) {
+    @discardableResult
+    func saveCurrentPage(force: Bool = false, blocking: Bool = false) -> Task<Void, Never>? {
         MainThreadWatchdog.checkpoint("DetailView.saveCurrentPage")
-        guard canvasIsDirty || force,
-              let pageID = canvasPageID,
-              let page = sortedPages.first(where: { $0.id == pageID }) else { return }
+        // Backgrounding also redoes a save that is still in flight: the app
+        // can be suspended before that one lands.
+        guard let pageID = canvasPageID,
+              canvasIsDirty || force || (blocking && drawingStore.hasUnwrittenInk(pageID: pageID)),
+              let page = sortedPages.first(where: { $0.id == pageID }) else { return nil }
         canvasIsDirty = false
 #if targetEnvironment(macCatalyst) || canImport(UIKit)
         let drawing = canvasView.drawing
         if blocking {
             saveBlocking(drawing, to: page)
         } else {
-            Task { await save(drawing, to: page) }
+            return Task { await save(drawing, to: page) }
         }
 #else
         save(to: page)
 #endif
+        return nil
     }
 
 #if targetEnvironment(macCatalyst) || canImport(UIKit)
@@ -143,6 +147,8 @@ extension NotebookDetailView {
     func save(_ drawing: PKDrawing, to page: Page) async {
         switch await DrawingStore.saveDetached(drawingStore, drawing, pageID: page.id).value {
         case .success(let ref):
+            // Deleted (here or by a pull) while the bytes were being written.
+            guard page.modelContext != nil, !page.isDeleted else { return }
             page.drawingFileRef = ref
             page.markModified()
             if page.id == canvasPageID {
@@ -150,11 +156,13 @@ extension NotebookDetailView {
                 loadedInkStamp = InkStamp(of: page.id, in: drawingStore)
             }
             do { try modelContext.save() } catch { AppLog.note("save", "metadata: \(error)") }
+            drawingStore.retryFailedSaves(in: modelContext)   // the disk takes writes again
         case .failure(let error):
             AppLog.note("save", "drawing: \(error)")
-            // The ink is still in the canvas and still dirty as far as the
-            // next autosave is concerned, so it gets another go.
+            // Still dirty as far as the next autosave is concerned, so it
+            // gets another go; the store keeps the ink in memory until then.
             if page.id == canvasPageID { canvasIsDirty = true }
+            exportMessage = "Linework couldn't save this page. Free some storage, then keep writing to save again. \(error.localizedDescription)"
         }
     }
 
@@ -203,19 +211,12 @@ extension NotebookDetailView {
             guard !Task.isCancelled else { return }
 #if targetEnvironment(macCatalyst) || canImport(UIKit)
             if canvasPageID == pageToIndex.id { canvasIsDirty = false }
+            guard pageToIndex.modelContext != nil, !pageToIndex.isDeleted else { return }
             await save(canvas.drawing, to: pageToIndex)
 #else
             save(to: pageToIndex)
             if canvasPageID == pageToIndex.id { canvasIsDirty = false }
 #endif
-        }
-        // Handwriting recognition is on a much longer timer of its own.
-        // Awaiting it here meant a full Vision pass - render the page at
-        // 2x, composite it, recognize - every single second for as long as
-        // anyone kept writing, every one of them thrown away by the next
-        // stroke.
-        if !(UserDefaults.standard.object(forKey: AppSettings.Keys.batterySaver) as? Bool ?? true) {
-            HandwritingIndexer.shared.schedule(pageToIndex, modelContext: modelContext)
         }
     }
 
@@ -238,7 +239,7 @@ extension NotebookDetailView {
         do {
             try modelContext.save()
         } catch {
-            print("\(errorMessage): \(error)")
+            exportMessage = "\(errorMessage): \(error.localizedDescription)"
         }
     }
 

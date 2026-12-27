@@ -49,7 +49,12 @@ import CryptoKit
 /// content-addressed payload in `files/`). A format-4 build would drop them
 /// on its next write of the page. Still one version for the same reason.
 /// Also in 5: `RecordingDTO.transcript` / `transcriptSegments` (optional).
-let librarySnapshotFormatVersion = 5
+/// 6 (Dec 26, 2026): a notebook's content signature marks which recordings
+/// have a transcript. A format-5 build computes another signature, does not
+/// take a transcript that arrives alone, and would write the notebook back
+/// without it, so it must refuse. Also in 6: `attachment` tombstones, which
+/// a format-5 build cannot decode.
+let librarySnapshotFormatVersion = 6
 
 /// Snapshot dates carry milliseconds. Whole-second ISO-8601 (the default
 /// `.iso8601` strategy) made two edits inside one second compare equal
@@ -244,7 +249,8 @@ nonisolated enum PayloadHash {
 nonisolated struct Tombstone: Codable, Hashable {
     /// `page` was added with per-page merge; a build from before it can't
     /// decode a snapshot that contains one.
-    enum Kind: String, Codable { case folder, notebook, page }
+    /// `attachment` (format 6): a photo, PDF or recording taken off a page.
+    enum Kind: String, Codable { case folder, notebook, page, attachment }
     var kind: Kind
     var id: UUID
     var deletedAt: Date
@@ -324,19 +330,31 @@ nonisolated struct NotebookDTO: Codable {
     /// last edited. Two libraries whose notebooks share a signature hold
     /// the same page versions, so the notebook file needn't be read.
     var contentSignature: String {
-        Self.contentSignature(of: pages.map { ($0.id, $0.modifiedAt) })
+        Self.contentSignature(of: pages.map { page in
+            (page.id, page.modifiedAt, (page.recordings ?? []).filter { $0.transcript != nil }.map(\.id))
+        })
     }
 
-    static func contentSignature(of pages: [(id: UUID, modifiedAt: Date?)]) -> String {
+    /// `transcribed`: the page's recordings that have a transcript. It lands
+    /// after the recording without moving the page's clock, so it needs its
+    /// own mark here to be sent. Which ones, not what they say: two devices
+    /// that each made their own would never agree on the words.
+    static func contentSignature(of pages: [(id: UUID, modifiedAt: Date?, transcribed: [UUID])]) -> String {
         let lines = pages
             .sorted { $0.id.uuidString < $1.id.uuidString }
-            .map { "\($0.id.uuidString):\(SnapshotDates.stamp($0.modifiedAt))" }
+            .map { page in
+                "\(page.id.uuidString):\(SnapshotDates.stamp(page.modifiedAt))"
+                    + page.transcribed.map(\.uuidString).sorted().map { ":T:\($0)" }.joined()
+            }
         let digest = SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 }
 
 nonisolated struct PageDTO: Codable {
+    /// Photos, PDFs and recordings: what can be added while offline.
+    var attachmentIDs: Set<UUID> { Set(importedDocuments.map(\.id) + (recordings ?? []).map(\.id)) }
+
     var id: UUID
     var index: Int
     var type: String

@@ -45,7 +45,7 @@ enum TutorialNotebookFactory {
             to: page, in: context
         )
         addText(
-            "This notebook is real — everything on these pages is made of actual ink, text boxes, and stickers, the same building blocks every notebook you make is built from. Flip through the page strip below the canvas to see what's possible, then delete this one whenever you've got the hang of it (long-press its cover in the Library, then Delete).",
+            "This notebook is real — everything on these pages is made of actual ink, text boxes, and stickers, the same building blocks every notebook you make is built from. Swipe, or open the page sidebar, to see what's possible, then delete this one whenever you've got the hang of it (long-press its cover in the Library, then Delete).",
             frame: (x: 40, y: 130, w: 520, h: 160),
             to: page, in: context
         )
@@ -64,7 +64,7 @@ enum TutorialNotebookFactory {
             to: page, in: context
         )
         addText(
-            "Apple Pencil, finger, or — on the Mac — mouse and trackpad all work here. Open the tool picker's pen menu to switch between five ink types and pick a color and width. That's a real stroke below, not a picture of one.",
+            "Apple Pencil, finger, or — on the Mac — mouse and trackpad all work here. Tap the pen in the toolbar twice to switch between five ink types and pick a color and width. That's a real stroke below, not a picture of one.",
             frame: (x: 40, y: 96, w: 520, h: 110),
             to: page, in: context
         )
@@ -102,7 +102,7 @@ enum TutorialNotebookFactory {
             to: page, in: context
         )
         addText(
-            "The shape tool (square-in-a-circle icon) turns a rough freehand rectangle or oval into a perfect one automatically, in your current pen color. Lasso-select any stroke afterward to move, resize, or rotate it.",
+            "Draw a rectangle, an oval, a line or an arrow, and hold the pen still at the end. The rough shape snaps to a clean one in your current pen color. Lasso any stroke afterward to move, resize, or rotate it.",
             frame: (x: 40, y: 96, w: 520, h: 100),
             to: page, in: context
         )
@@ -129,7 +129,7 @@ enum TutorialNotebookFactory {
             to: page, in: context
         )
         addText(
-            "Add any of these from the + menu in the toolbar. All three are always draggable — tap and hold, then move.",
+            "Add any of these from the Insert menu in the toolbar. All three are always draggable — tap and hold, then move.",
             frame: (x: 40, y: 96, w: 520, h: 70),
             to: page, in: context
         )
@@ -202,12 +202,12 @@ enum TutorialNotebookFactory {
         context.insert(page)
 
         addText(
-            "Search, present & sync",
+            "Search, map & sync",
             frame: (x: 40, y: 40, w: 520, h: 44),
             to: page, in: context
         )
         addText(
-            "The magnifying glass in the Library searches every notebook at once — typed text, PDF text, and even your handwriting, recognized on-device.\n\nThe play-rectangle icon here in the notebook toolbar drops all the chrome for a clean screen share.\n\nEverything syncs to your other devices over iCloud automatically — no setup needed.\n\nThat's the whole tour. Go make something.",
+            "The magnifying glass in the Library searches every notebook at once — typed text, PDF text, and even your handwriting, recognized on-device.\n\nThe View button in the Library switches between a grid, a list and the Map: folders in the middle of their notebooks, with lines between notebooks that link to each other.\n\nTo sync with your other devices, choose a folder in Settings, for example one in iCloud Drive. Choose the same folder on each device.\n\nThat's the whole tour. Go make something.",
             frame: (x: 40, y: 96, w: 520, h: 300),
             to: page, in: context
         )

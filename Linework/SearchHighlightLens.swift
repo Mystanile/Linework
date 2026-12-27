@@ -44,9 +44,7 @@ nonisolated enum SearchLensLayout {
 /// overlay is attached to the whole view, so the page-to-screen mapping
 /// (`CanvasViewport`) is offset by an amount this overlay cannot know; a
 /// card "near the match" could land on the wrong spot. Centring is always
-/// right. `SearchHighlightPulse` below is the on-page marker, ready to be
-/// attached to `canvasSection(for:)` where the viewport's origin is the
-/// canvas's own; it is not wired in because that code was out of scope.
+/// right.
 ///
 /// No tap-outside catcher (removed Nov 2, 2026): one would swallow the first
 /// Pencil touch on the page. The card goes on its own after 8 s or from its
@@ -224,37 +222,6 @@ struct SearchHighlightLens: View {
         }
     }
 #endif
-}
-
-/// The soft pulsing rectangle over the match on the page itself, drawn in page
-/// coordinates through the canvas's live pan/zoom (`PageViewportLayer`).
-/// Attach as an overlay on the canvas section, where the viewport's origin is
-/// the canvas's own. Not attached yet - see `SearchHighlightLens`.
-struct SearchHighlightPulse: View {
-    let rect: CGRect
-    let pageSize: CGSize
-    var viewport: CanvasViewport
-
-    @State private var bright = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        PageViewportLayer(viewport: viewport, pageSize: pageSize) { _ in
-            RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
-                .fill(Color(red: 1.0, green: 0.92, blue: 0.2).opacity(bright ? 0.5 : 0.2))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Radius.s, style: .continuous)
-                        .strokeBorder(Palette.ink.opacity(bright ? 0.8 : 0.3), lineWidth: 2)
-                )
-                .frame(width: rect.width, height: rect.height)
-                .position(x: rect.midX, y: rect.midY)
-        }
-        .allowsHitTesting(false)
-        .onAppear {
-            guard !reduceMotion else { bright = true; return }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { bright = true }
-        }
-    }
 }
 
 extension NotebookDetailView {

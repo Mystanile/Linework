@@ -139,7 +139,7 @@ extension NotebookDetailView {
         commitPendingDeletion()
         saveCurrentPage()
 
-        let newIndex = sortedPages.count
+        let newIndex = PageNavigation.nextIndex(in: notebook)
         let page = Page(index: newIndex, type: type, template: template, notebook: notebook)
         if type == "paged" {
             page.aspectRatio = newPageAspect ?? (currentPage?.type == "paged" ? currentPage?.aspectRatio : nil)
@@ -156,10 +156,10 @@ extension NotebookDetailView {
         do {
             try modelContext.save()
         } catch {
-            print("Failed to save new page: \(error)")
+            exportMessage = "Couldn't save the new page: \(error.localizedDescription)"
         }
 
-        currentPageIndex = newIndex
+        currentPageIndex = sortedPages.firstIndex { $0.id == page.id } ?? sortedPages.count - 1
         viewport.reset(for: page.id)
         installFreshCanvas(forPageID: page.id)
     }
@@ -173,53 +173,17 @@ extension NotebookDetailView {
         // The copy reads the ink from disk, so the open page's last strokes
         // must be written first.
         saveCurrentPage(blocking: true)
-        var index = (destination.pages ?? []).count
+        var index = PageNavigation.nextIndex(in: destination)
         for source in pages {
-            let page = Page(index: index, type: source.type, template: source.template, notebook: destination)
-            page.backgroundRef = source.backgroundRef
-            page.aspectRatio = source.aspectRatio
-            page.recognizedTextCache = source.recognizedTextCache
-            page.title = source.title
+            let page = Page(index: index, type: source.type, template: source.template)
             page.isBookmarked = source.isBookmarked
-            page.tags = source.tags
-            modelContext.insert(page)
-            if destination.pages == nil { destination.pages = [page] } else { destination.pages?.append(page) }
-
-            for block in source.textBlocks ?? [] {
-                let copy = TypedTextBlock(content: block.content, page: page)
-                copy.frameX = block.frameX; copy.frameY = block.frameY
-                copy.frameWidth = block.frameWidth; copy.frameHeight = block.frameHeight
-                copy.textColorHex = block.textColorHex
-                copy.fontSize = block.fontSize; copy.fontDesign = block.fontDesign
-                copy.isBold = block.isBold; copy.isItalic = block.isItalic
-                modelContext.insert(copy)
+            let inkCopied = await PageDuplication.fill(page, in: destination, from: source,
+                                                       documents: allImportedDocuments.filter { $0.page?.id == source.id },
+                                                       context: modelContext, store: drawingStore)
+            guard inkCopied else {
+                exportMessage = "Couldn't copy page \(source.index + 1): its ink could not be copied. Check that the device has free space."
+                break
             }
-            for sticker in source.stickers ?? [] {
-                let copy = Sticker(assetRef: sticker.assetRef, page: page)
-                copy.frameX = sticker.frameX; copy.frameY = sticker.frameY
-                copy.frameWidth = sticker.frameWidth; copy.frameHeight = sticker.frameHeight
-                copy.rotationDegrees = sticker.rotationDegrees
-                modelContext.insert(copy)
-            }
-            for doc in allImportedDocuments where doc.page?.id == source.id {
-                let copy = ImportedDocument(sourceType: doc.sourceType, fileRef: doc.fileRef,
-                                            pdfPageIndex: doc.pdfPageIndex, page: page)
-                copy.frameX = doc.frameX; copy.frameY = doc.frameY
-                copy.frameWidth = doc.frameWidth; copy.frameHeight = doc.frameHeight
-                copy.rotationDegrees = doc.rotationDegrees
-                copy.cropX = doc.cropX; copy.cropY = doc.cropY
-                copy.cropWidth = doc.cropWidth; copy.cropHeight = doc.cropHeight
-                copy.stackOrder = doc.stackOrder
-                modelContext.insert(copy)
-            }
-
-#if targetEnvironment(macCatalyst) || canImport(UIKit)
-            switch await DrawingStore.copyDetached(drawingStore, from: source.id, to: page.id).value {
-            case .success(let ref): page.drawingFileRef = ref
-            case .failure(let error): AppLog.note("copy", "ink of \(source.id): \(error)")
-            }
-#endif
-            page.markModified()
             index += 1
         }
         saveMetadata("Failed to copy pages")
@@ -234,8 +198,11 @@ extension NotebookDetailView {
         saveCurrentPage(blocking: true)
         let documents = allImportedDocuments.filter { $0.page?.id == page.id }
         Task {
-            let copy = await PageDuplication.duplicate(page, in: notebook, documents: documents,
-                                                       context: modelContext, store: drawingStore)
+            guard let copy = await PageDuplication.duplicate(page, in: notebook, documents: documents,
+                                                             context: modelContext, store: drawingStore) else {
+                exportMessage = "Couldn't duplicate the page: its ink could not be copied. Check that the device has free space."
+                return
+            }
             saveMetadata("Failed to duplicate the page")
             jumpToPage(withID: copy.id)
         }
@@ -262,8 +229,11 @@ extension NotebookDetailView {
         Task {
             for source in sources {
                 let own = documents.filter { $0.page?.id == source.id }
-                _ = await PageDuplication.duplicate(source, in: notebook, documents: own,
-                                                    context: modelContext, store: drawingStore)
+                guard await PageDuplication.duplicate(source, in: notebook, documents: own,
+                                                      context: modelContext, store: drawingStore) != nil else {
+                    exportMessage = "Couldn't duplicate page \(source.index + 1): its ink could not be copied. Check that the device has free space."
+                    break
+                }
             }
             saveMetadata("Failed to duplicate the pages")
         }
@@ -352,17 +322,19 @@ extension NotebookDetailView {
 
 /// The arithmetic behind Go to Page and the page indicator.
 enum PageNavigation {
+    /// The index a page added at the end takes. Not the page count: after a
+    /// delete or a sync the indexes can have gaps, and a repeated index
+    /// leaves the order of two pages undefined.
+    static func nextIndex(in notebook: Notebook) -> Int {
+        ((notebook.pages ?? []).map(\.index).max() ?? -1) + 1
+    }
+
     /// The zero-based index for what was typed (one-based), clamped to the
     /// notebook; nil for nothing or non-numbers.
     static func index(forEntered text: String, pageCount: Int) -> Int? {
         guard pageCount > 0,
               let number = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
         return min(max(number, 1), pageCount) - 1
-    }
-
-    /// "3 / 20" for the zero-based `index`.
-    static func indicatorText(index: Int, count: Int) -> String {
-        "\(index + 1) / \(count)"
     }
 }
 
@@ -375,20 +347,47 @@ enum PageDuplication {
     /// which saves it under the new page's id with fresh stroke ids. Links
     /// are not copied.
     static func duplicate(_ source: Page, in notebook: Notebook, documents: [ImportedDocument],
-                          context: ModelContext, store: DrawingStore) async -> Page {
-        // Everything after the source moves up one - before the copy
-        // exists, so it can't be counted among them.
-        for other in notebook.pages ?? [] where other.index > source.index {
+                          context: ModelContext, store: DrawingStore) async -> Page? {
+        let page = Page(index: source.index + 1, type: source.type, template: source.template)
+        guard await fill(page, in: notebook, from: source, documents: documents, context: context, store: store) else { return nil }
+        // Only now does everything after the source move up one: a failed
+        // copy must not change, or sync, the pages behind it.
+        page.index = source.index + 1
+        for other in notebook.pages ?? [] where other.id != page.id && other.index > source.index {
             other.index += 1
             other.markModified()
         }
-        let page = Page(index: source.index + 1, type: source.type, template: source.template, notebook: notebook)
+        return page
+    }
+
+    /// Inserts `page` into `notebook` as a copy of `source`: settings, text,
+    /// stickers, `documents` and ink. The ink goes first. False when it could
+    /// not be copied: then nothing is inserted, because a page without its
+    /// ink looks like a copy.
+    static func fill(_ page: Page, in notebook: Notebook, from source: Page, documents: [ImportedDocument],
+                     context: ModelContext, store: DrawingStore) async -> Bool {
+#if targetEnvironment(macCatalyst) || canImport(UIKit)
+        switch await DrawingStore.copyDetached(store, from: source.id, to: page.id).value {
+        case .success(let ref): page.drawingFileRef = ref
+        case .failure(let error):
+            AppLog.note("duplicate", "ink of \(source.id): \(error)")
+            return false
+        }
+        // Deleted, here or by a pull, while its ink was being copied.
+        func isGone(_ model: any PersistentModel) -> Bool { model.isDeleted || model.modelContext == nil }
+        guard !isGone(source), !isGone(notebook) else {
+            store.trashDrawing(forPageID: page.id)
+            return false
+        }
+        let documents = documents.filter { !isGone($0) }
+#endif
         page.backgroundRef = source.backgroundRef
         page.aspectRatio = source.aspectRatio
         page.recognizedTextCache = source.recognizedTextCache
         page.title = source.title
         page.tags = source.tags
         context.insert(page)
+        page.notebook = notebook
         if !(notebook.pages ?? []).contains(where: { $0.id == page.id }) {
             notebook.pages = (notebook.pages ?? []) + [page]
         }
@@ -421,57 +420,7 @@ enum PageDuplication {
             context.insert(copy)
         }
 
-#if targetEnvironment(macCatalyst) || canImport(UIKit)
-        switch await DrawingStore.copyDetached(store, from: source.id, to: page.id).value {
-        case .success(let ref): page.drawingFileRef = ref
-        case .failure(let error): AppLog.note("duplicate", "ink of \(source.id): \(error)")
-        }
-#endif
         page.markModified()
-        return page
-    }
-}
-
-/// "3 / 20" at the bottom of the canvas: appears when the page changes,
-/// fades out two seconds later, and a tap opens Go to Page.
-struct PageIndicatorOverlay: View {
-    var index: Int
-    var count: Int
-    var onTap: () -> Void
-
-    @State private var visible = false
-    @State private var hideTask: Task<Void, Never>?
-
-    var body: some View {
-        Group {
-            if visible {
-                Button(action: onTap) {
-                    Text(PageNavigation.indicatorText(index: index, count: count))
-                        .font(Typography.caption.monospacedDigit())
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, Space.m)
-                        .padding(.vertical, Space.xs)
-                        .minimumHitTarget()
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Palette.separator, lineWidth: Metrics.hairline))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Page \(index + 1) of \(count)")
-                .accessibilityHint("Go to a page")
-                .transition(.opacity)
-            }
-        }
-        .padding(.bottom, 56)
-        .onChange(of: index) { _, _ in show() }
-    }
-
-    private func show() {
-        hideTask?.cancel()
-        withAnimation(Motion.quick) { visible = true }
-        hideTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.4)) { visible = false }
-        }
+        return true
     }
 }

@@ -162,7 +162,7 @@ nonisolated struct SemanticHit: Equatable, Sendable {
 
 /// Per-page embeddings for semantic search. Derived, local-only data in
 /// `Library/Caches/Semantic/<pageID>.json`: never syncs, rebuildable by
-/// `SearchIndexer`, written by overwrite (atomic) and never removed. An entry
+/// `SearchIndexer`, written by overwrite (atomic), removed when the page has no text left. An entry
 /// is valid only for the text hash it was computed from, so unchanged text is
 /// never embedded twice. Safe from any thread.
 nonisolated final class SemanticIndex: @unchecked Sendable {
@@ -251,12 +251,18 @@ nonisolated final class SemanticIndex: @unchecked Sendable {
     }
 
     /// Embeds a page's text unless the stored vectors already match its hash.
+    /// Text with no vector (blank, or not words) drops the old one: it would
+    /// keep finding the page by words that are gone.
     /// True when something was computed and written.
     @discardableResult
     func index(pageID: UUID, text: String) -> Bool {
-        guard !text.isEmpty, embedder.isAvailable else { return false }
+        guard embedder.isAvailable else { return false }
         if entry(forPageID: pageID)?.textHash == SemanticMath.textHash(text) { return false }
-        guard let made = makeEntry(for: text) else { return false }
+        guard let made = makeEntry(for: text) else {
+            lock.lock(); memo[pageID] = nil; lock.unlock()
+            try? FileManager.default.removeItem(at: fileURL(forPageID: pageID))
+            return false
+        }
         return store(made, forPageID: pageID)
     }
 

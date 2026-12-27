@@ -50,13 +50,6 @@ nonisolated enum InkSelection {
 
     // MARK: Changing
 
-    /// The selected strokes in `color`, keeping each one's own opacity (a
-    /// highlighter stays see-through) and ink type. Only the ink changes,
-    /// so every stroke keeps its creation date and seed - its id.
-    static func recoloring(_ drawing: PKDrawing, indices: [Int], to color: UIColor) -> PKDrawing {
-        recoloringIfChanged(drawing, indices: indices, to: color) ?? drawing
-    }
-
     /// `recoloring`, or nil when every selected stroke is already that
     /// colour (nothing to rebuild, nothing to undo, nothing to autosave).
     ///

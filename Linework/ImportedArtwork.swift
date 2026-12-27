@@ -439,12 +439,15 @@ enum ArtworkEdits {
     /// to trash once the change can no longer be undone - never here, or
     /// undo would bring back a picture with no file.
     @discardableResult
-    static func apply(_ state: ArtworkSnapshot?, id: UUID, page: Page, in context: ModelContext) -> String? {
+    static func apply(_ state: ArtworkSnapshot?, id: UUID, page: Page, in context: ModelContext,
+                      now: Date = Date(), tombstones: SyncStateStore = LiveSyncStateStore.shared) -> String? {
         let all = (try? context.fetch(FetchDescriptor<ImportedDocument>())) ?? []
         let existing = all.first { $0.id == id }
         guard let state else {
             guard let existing else { return nil }
             let ref = existing.fileRef
+            // An undo marks the page modified later than this, which wins.
+            SyncTombstones.merge([Tombstone(kind: .attachment, id: id, deletedAt: now)], into: tombstones)
             context.delete(existing)
             let remaining = all.filter { $0.id != id }
             page.backgroundRef = remaining.first { $0.page?.id == page.id }?.fileRef

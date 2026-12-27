@@ -42,7 +42,7 @@ enum TrashRestore {
             context.insert(made)
             return made
         }()
-        let page = Page(index: (notebook.pages ?? []).count, notebook: notebook)
+        let page = Page(index: PageNavigation.nextIndex(in: notebook), notebook: notebook)
         context.insert(page)
         notebook.pages = (notebook.pages ?? []) + [page]
         page.drawingFileRef = try store.save(drawing, pageID: page.id)

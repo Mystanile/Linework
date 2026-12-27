@@ -172,23 +172,6 @@ final class NodeTests: XCTestCase {
         XCTAssertEqual(LinkedFromStrip.split([1, 2, 3], limit: -2).shown, [])
     }
 
-    func testLinkToNode_pointsAtTheNodesPage_andRecordsTheNode() throws {
-        let context = try makeContext()
-        let book = notebook("Pick", pages: 2, in: context)
-        let pages = (book.pages ?? []).sorted { $0.index < $1.index }
-        let node = Links.makeNode(on: pages[1], strokeIDs: ["A"], title: "N",
-                                  anchor: .init(x: 0, y: 0, width: 10, height: 10), in: context)
-        let link = Link(sourcePageID: pages[0].id, destinationPageID: pages[0].id)
-        link.strokeIDs = ["X"]
-        context.insert(link)
-        Links.setDestination(link, toNode: node, in: context)
-        XCTAssertEqual(link.destinationPageID, pages[1].id)
-        XCTAssertEqual(link.destinationID, node.id.uuidString)
-        XCTAssertEqual(link.destinationKind, "region")
-        XCTAssertEqual(link.strokeIDs, ["X"], "the source anchor's strokes are kept")
-        XCTAssertFalse(Links.isUnfinished(link))
-    }
-
     // MARK: Export
 
     func testMarkdown_namesTheNodesOnEachPage_inReadingOrder() throws {

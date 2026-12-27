@@ -26,8 +26,7 @@ final class TapeSyncTests: XCTestCase {
 
     private func state(_ link: Link?) -> ReviewScheduler.State? { ReviewScheduler.decode(link?.reviewState) }
 
-    func testFormatStaysFive_andALinkWithoutReviewStateDecodes() throws {
-        XCTAssertEqual(librarySnapshotFormatVersion, 5)
+    func testALinkWithoutReviewStateDecodes() throws {
         let json = """
         {"id":"\(UUID().uuidString)","sourcePageID":"\(UUID().uuidString)","destinationPageID":"\(UUID().uuidString)",
          "anchorX":1,"anchorY":2,"anchorWidth":44,"anchorHeight":44,"kind":"tape"}

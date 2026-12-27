@@ -58,12 +58,17 @@ struct SettingsView: View {
                 ColorPicker("Default Ink Color", selection: inkColorBinding)
                 Stepper("Ink Width: \(Int(inkWidth)) pt", value: $inkWidth, in: 1...20)
                 Toggle("Draw with Finger", isOn: $fingerDrawing)
-                Toggle("Battery Saver", isOn: $batterySaver)
-                    .help("Skips handwriting search indexing and the hang monitor. Restart the app after changing.")
             } header: {
                 Text("Pen")
             } footer: {
                 Text("These apply when you open a page. With Draw with Finger off, Apple Pencil draws and your finger scrolls. With it on, your finger draws and two fingers scroll.")
+            }
+
+            Section {
+                Toggle("Battery Saver", isOn: $batterySaver)
+                    .onChange(of: batterySaver) { _, on in if on { SearchIndexer.shared.stop() } }
+            } footer: {
+                Text("On: handwriting is read for search only when you open search, so the first search after writing can take a moment. Off: it is read in the background after you close a notebook. Freeze reports for Export Diagnostics also need this off, and start the next time you open the app.")
             }
 
             Section {

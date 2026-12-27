@@ -144,15 +144,6 @@ final class InkSelectionController: NSObject {
         for recognizer in recognizers { host.addGestureRecognizer(recognizer) }
     }
 
-    func uninstall() {
-        if let host {
-            for recognizer in recognizers { host.removeGestureRecognizer(recognizer) }
-        }
-        menuHost?.dismissSelectionMenu()
-        host = nil
-        menuHost = nil
-    }
-
     /// Whether the current tool inks at all - false for the fill as well
     /// as the lasso. Set by `applyToolState` before anything else, so a
     /// canvas handed over here (a page swap, paged to whiteboard) is put in
@@ -249,14 +240,6 @@ final class InkSelectionController: NSObject {
 
     private static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.maxX - b.maxX) <= 1 && abs(a.maxY - b.maxY) <= 1
-    }
-
-    /// Bumped on copy and cut, so a Paste button reading `canPaste`
-    /// re-renders; the pasteboard itself is not observable.
-    private var clipboardVersion = 0
-    var canPaste: Bool {
-        _ = clipboardVersion
-        return Self.pasteboardHasInk
     }
 
     func contains(pagePoint: CGPoint) -> Bool {
@@ -380,7 +363,6 @@ final class InkSelectionController: NSObject {
         guard let canvas, let indices = currentIndices(in: canvas.drawing) else { return }
         let strokes = InkSelection.strokes(of: canvas.drawing, indices: indices)
         UIPasteboard.general.setData(InkSelection.pasteboardData(for: strokes), forPasteboardType: InkSelection.pasteboardType)
-        clipboardVersion += 1
         pasteCount = 0
     }
 
