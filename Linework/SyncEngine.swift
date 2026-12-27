@@ -532,20 +532,21 @@ nonisolated struct SyncRunner {
             return []  // already applied exactly this
         }
 
-        var plan = try planMerge(of: remote.snapshot, context: context)
+        let incoming = droppingDeletedAttachments(from: remote.snapshot)
+        var plan = try planMerge(of: incoming, context: context)
 
-        let deferredPages = pullPayloads(for: remote.snapshot, plan: plan,
+        let deferredPages = pullPayloads(for: incoming, plan: plan,
                                          from: workingDir.appendingPathComponent("files", isDirectory: true),
                                          to: environment.localFilesDirectory())
         var deferredNotebooks: Set<UUID> = []
-        for notebook in remote.snapshot.notebooks {
+        for notebook in incoming.notebooks {
             for page in notebook.pages where deferredPages.contains(page.id) {
                 plan.pages[page.id] = .deferred
                 deferredNotebooks.insert(notebook.id)
             }
         }
 
-        try apply(remote.snapshot, plan: plan, context: context)
+        try apply(incoming, plan: plan, context: context)
 
         SyncTombstones.merge(remote.snapshot.tombstones, into: environment.state)
         // A notebook file or payload the index promised but that hasn't
@@ -1107,8 +1108,7 @@ nonisolated struct SyncRunner {
                             .filter { !isDeleted($0, on: local.modifiedAt) }
                     } else {
                         plan.pages[pageDTO.id] = .localWins
-                        let new = pageDTO.attachmentIDs.subtracting(mine)
-                            .filter { !isDeleted($0, on: pageDTO.modifiedAt) }
+                        let new = pageDTO.attachmentIDs.subtracting(mine)   // deleted ones are gone already
                         if !new.isEmpty { plan.additions[pageDTO.id] = new }
                     }
                 } else {
@@ -1122,6 +1122,35 @@ nonisolated struct SyncRunner {
     /// `nil` predates the field and loses to any real date.
     private static func date(_ optional: Date?) -> Date {
         optional ?? .distantPast
+    }
+
+    /// `snapshot` without the photos and recordings somebody deleted. A
+    /// notebook file can arrive later than the tombstone that empties it.
+    /// Same rule as for pages: a page edited after the deletion keeps them.
+    private func droppingDeletedAttachments(from snapshot: LibrarySnapshot) -> LibrarySnapshot {
+        let deleted = Dictionary(
+            (SyncTombstones.load(from: environment.state) + snapshot.tombstones)
+                .filter { $0.kind == .attachment }.map { ($0.id, $0.deletedAt) },
+            uniquingKeysWith: max)
+        guard !deleted.isEmpty else { return snapshot }
+        var snapshot = snapshot
+        for n in snapshot.notebooks.indices {
+            for p in snapshot.notebooks[n].pages.indices {
+                var page = snapshot.notebooks[n].pages[p]
+                func isDeleted(_ id: UUID) -> Bool { deleted[id].map { Self.date(page.modifiedAt) <= $0 } ?? false }
+                guard page.attachmentIDs.contains(where: isDeleted) else { continue }
+                let docs = page.importedDocuments.filter { !isDeleted($0.id) }
+                let recordings = page.recordings?.filter { !isDeleted($0.id) }
+                if docs.count != page.importedDocuments.count, !docs.contains(where: { $0.fileRef == page.backgroundRef }) {
+                    page.backgroundRef = docs.first?.fileRef
+                    page.backgroundHash = docs.first?.fileHash
+                }
+                page.importedDocuments = docs
+                page.recordings = recordings
+                snapshot.notebooks[n].pages[p] = page
+            }
+        }
+        return snapshot
     }
 
     // MARK: Payload files

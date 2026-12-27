@@ -413,6 +413,12 @@ extension Recording {
         page?.recordings?.removeAll { $0.id == recording.id }
         context.delete(recording)
         page?.markModified(at: now)
+        // The row first: killed in between, a file nobody names is harmless,
+        // a recording whose audio is in the trash is not.
+        do { try context.save() } catch {
+            AppLog.note("audio", "delete not saved, audio left in place: \(error)")
+            return
+        }
         let all = (try? context.fetch(FetchDescriptor<Recording>())) ?? []
         trashFileIfUnused(ref, remaining: all.filter { $0.id != recording.id }, store: store)
     }

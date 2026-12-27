@@ -284,4 +284,41 @@ final class SyncReviewTests: XCTestCase {
         XCTAssertThrowsError(try LibraryRebuild.rebuild(container: device.container, environment: device.environment))
         XCTAssertEqual(try device.shape(), before)
     }
+
+    func testRebuildDoesNotRestoreDeletedAttachmentsFromAStaleNotebookFile() throws {
+        let owner = try harness.makeDevice("iPad")
+        let notebook = try owner.createNotebook(title: "L", pageCount: 1)
+        let page = try XCTUnwrap(owner.pages(ofNotebook: notebook.id)?.first)
+        let audio = try owner.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        let photo = try owner.importArtwork(onto: page, named: "p.png", bytes: Data("photo".utf8), stackOrder: 0)
+        try owner.sync()
+        let path = harness.folderFile("notebooks/\(notebook.id.uuidString).json")
+        let stale = try Data(contentsOf: path)
+
+        harness.clock.advance()
+        ArtworkEdits.apply(nil, id: photo.id, page: page, in: owner.context, now: harness.clock.now, tombstones: owner.state)
+        Recording.delete(audio, in: owner.context, store: DrawingStore.inDirectory(owner.filesDirectory),
+                         now: harness.clock.now, tombstones: owner.state)
+        try owner.context.save(); try owner.sync()
+
+        try stale.write(to: path)
+        let fresh = try harness.makeDevice("New iPad")
+        try LibraryRebuild.rebuild(container: fresh.container, environment: fresh.environment)
+        XCTAssertEqual(try fresh.pages(ofNotebook: notebook.id)?.count, 1)
+        XCTAssertTrue(try fresh.recordings(onPageID: page.id).isEmpty)
+        XCTAssertTrue(try fresh.artwork(onPageID: page.id).isEmpty)
+        XCTAssertNil(try fresh.pages(ofNotebook: notebook.id)?.first?.backgroundRef)
+    }
+
+    func testDeletingARecording_isSavedBeforeItsAudioMoves() throws {
+        let device = try harness.makeDevice("iPad")
+        let notebook = try device.createNotebook(title: "L", pageCount: 1)
+        let page = try XCTUnwrap(device.pages(ofNotebook: notebook.id)?.first)
+        let audio = try device.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        Recording.delete(audio, in: device.context, store: DrawingStore.inDirectory(device.filesDirectory),
+                         now: harness.clock.now, tombstones: device.state)
+        // What a relaunch reads: only what was saved.
+        XCTAssertTrue(try ModelContext(device.container).fetch(FetchDescriptor<Recording>()).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: device.filesDirectory.appendingPathComponent("a.m4a").path))
+    }
 }
