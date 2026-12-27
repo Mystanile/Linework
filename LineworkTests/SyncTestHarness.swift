@@ -34,7 +34,6 @@ final class InMemorySyncStateStore: SyncStateStore {
     var lastPushSignature: String = ""
     var tombstonesData: Data?
     var absentNotebooksData: Data?
-    var seenAttachmentsData: Data?
 }
 
 /// The mirror's markers, sharing the device's tombstones - as
@@ -45,7 +44,6 @@ final class InMemoryMirrorStateStore: SyncStateStore {
     var lastAppliedRemoteSignature: String?
     var lastPushSignature: String = ""
     var absentNotebooksData: Data?
-    var seenAttachmentsData: Data?
     var tombstonesData: Data? {
         get { device.tombstonesData }
         set { device.tombstonesData = newValue }

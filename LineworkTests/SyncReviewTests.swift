@@ -195,8 +195,8 @@ final class SyncReviewTests: XCTestCase {
         try ipad.sync(); try mac.sync()
         let macPage = try XCTUnwrap(mac.pages(ofNotebook: notebook.id)?.first)
         let recording = try XCTUnwrap(mac.recordings(onPageID: page.id).first)
-        macPage.recordings?.removeAll { $0.id == recording.id }
-        mac.context.delete(recording)
+        Recording.delete(recording, in: mac.context, store: DrawingStore.inDirectory(mac.filesDirectory),
+                         now: harness.clock.now, tombstones: mac.state)
         for days in [0.01, 8, 31] {
             harness.clock.advance(seconds: days * 86_400)
             try mac.edit(page: macPage, ink: Data("\(days)".utf8)); try mac.sync()
@@ -214,28 +214,59 @@ final class SyncReviewTests: XCTestCase {
         harness.clock.advance(); try ipad.edit(page: page, ink: Data("ink".utf8)); try ipad.sync()
         let recording = try XCTUnwrap(mac.recordings(onPageID: page.id).first)
         harness.clock.advance()
-        Recording.delete(recording, in: mac.context, store: DrawingStore.inDirectory(mac.filesDirectory), now: harness.clock.now)
+        Recording.delete(recording, in: mac.context, store: DrawingStore.inDirectory(mac.filesDirectory),
+                         now: harness.clock.now, tombstones: mac.state)
         macPage.markModified(at: harness.clock.now)
         try mac.context.save()
         for device in [mac, ipad, mac] { harness.clock.advance(); try device.sync() }
         for device in [ipad, mac] { XCTAssertTrue(try device.recordings(onPageID: page.id).isEmpty, device.name) }
     }
 
-    /// The first sync after the update has no list yet. A photo that both
-    /// devices already had must still go away when the other one deletes it.
-    func testFirstSyncWithTheList_doesNotBringBackADeletedPhoto() throws {
+    func testDeletedPhoto_goesAwayOnBothDevices_andUndoBringsItBack() throws {
         let (ipad, mac, page, macPage) = try shared()
         harness.clock.advance()
-        _ = try ipad.importArtwork(onto: page, named: "p.png", bytes: Data("photo".utf8), stackOrder: 0)
-        try ipad.sync(); try mac.sync(); try ipad.sync()
-        ipad.state.seenAttachmentsData = nil
-        try ipad.sync()
+        let photo = try ipad.importArtwork(onto: page, named: "p.png", bytes: Data("photo".utf8), stackOrder: 0)
+        try ipad.sync(); try mac.sync()
+        let onMac = try XCTUnwrap(mac.artwork(onPageID: page.id).first)
+        let snapshot = ArtworkSnapshot(onMac)
+
         harness.clock.advance()
-        for doc in try mac.artwork(onPageID: page.id) { mac.context.delete(doc) }
-        macPage.backgroundRef = nil
-        try mac.edit(page: macPage, ink: Data("no photo".utf8)); try mac.sync()
-        harness.clock.advance(); try ipad.sync()
+        ArtworkEdits.apply(nil, id: photo.id, page: macPage, in: mac.context, now: harness.clock.now, tombstones: mac.state)
+        macPage.markModified(at: harness.clock.now)
+        try mac.context.save(); try mac.sync(); try ipad.sync()
         XCTAssertTrue(try ipad.artwork(onPageID: page.id).isEmpty)
+
+        harness.clock.advance()
+        ArtworkEdits.apply(snapshot, id: photo.id, page: macPage, in: mac.context)
+        macPage.markModified(at: harness.clock.now)
+        try mac.context.save(); try mac.sync(); try ipad.sync(); try mac.sync()
+        for device in [ipad, mac] { XCTAssertEqual(try device.artwork(onPageID: page.id).map(\.id), [photo.id], device.name) }
+    }
+
+    /// iCloud: the Mac writes from a folder copy that never got the iPad's
+    /// push, and the iPad's version becomes the conflict copy.
+    func testStaleNotebookConflictKeepsAudioPushedHere() throws {
+        let (ipad, mac, page, macPage) = try shared()
+        let notebookID = try XCTUnwrap(page.notebook?.id)
+        let notebookPath = harness.folderFile("notebooks/\(notebookID.uuidString).json")
+        let indexPath = harness.folderFile("index.json")
+        let baseNotebook = try Data(contentsOf: notebookPath), baseIndex = try Data(contentsOf: indexPath)
+
+        harness.clock.advance()
+        let audio = try ipad.addRecording(to: page, named: "a.m4a", bytes: Data("audio".utf8))
+        try ipad.sync()
+        let conflict = harness.root.appendingPathComponent("ipad-notebook.json")
+        try Data(contentsOf: notebookPath).write(to: conflict)
+        try baseNotebook.write(to: notebookPath)
+        try baseIndex.write(to: indexPath)
+        harness.clock.advance(); try mac.edit(page: macPage, ink: Data("newer ink".utf8)); try mac.sync()
+
+        ipad.plantedConflicts[notebookPath.standardizedFileURL] = [conflict.standardizedFileURL]
+        try ipad.sync(); try mac.sync()
+        for device in [ipad, mac] {
+            XCTAssertEqual(try device.recordings(onPageID: page.id).map(\.id), [audio.id], device.name)
+            XCTAssertEqual(device.ink(forPageID: page.id), Data("newer ink".utf8), device.name)
+        }
     }
 
     func testRebuildRejectsANewerConflictCopyBeforeTheWipe() throws {

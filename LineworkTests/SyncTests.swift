@@ -465,7 +465,7 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(try mac.recordings(onPageID: page.id).count, 2)
 
         harness.clock.advance()
-        Recording.delete(gone, in: ipad.context, store: DrawingStore.inDirectory(ipad.filesDirectory), now: harness.clock.now)
+        Recording.delete(gone, in: ipad.context, store: DrawingStore.inDirectory(ipad.filesDirectory), now: harness.clock.now, tombstones: ipad.state)
         try ipad.context.save()
         harness.clock.advance(); try ipad.sync()
         harness.clock.advance(); try mac.sync()

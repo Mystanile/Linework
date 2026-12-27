@@ -52,7 +52,8 @@ import CryptoKit
 /// 6 (Dec 26, 2026): a notebook's content signature marks which recordings
 /// have a transcript. A format-5 build computes another signature, does not
 /// take a transcript that arrives alone, and would write the notebook back
-/// without it, so it must refuse.
+/// without it, so it must refuse. Also in 6: `attachment` tombstones, which
+/// a format-5 build cannot decode.
 let librarySnapshotFormatVersion = 6
 
 /// Snapshot dates carry milliseconds. Whole-second ISO-8601 (the default
@@ -248,7 +249,8 @@ nonisolated enum PayloadHash {
 nonisolated struct Tombstone: Codable, Hashable {
     /// `page` was added with per-page merge; a build from before it can't
     /// decode a snapshot that contains one.
-    enum Kind: String, Codable { case folder, notebook, page }
+    /// `attachment` (format 6): a photo, PDF or recording taken off a page.
+    enum Kind: String, Codable { case folder, notebook, page, attachment }
     var kind: Kind
     var id: UUID
     var deletedAt: Date

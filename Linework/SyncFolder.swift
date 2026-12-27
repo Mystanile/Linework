@@ -78,7 +78,6 @@ nonisolated enum SyncFolder {
         // markers - the new location's state is unknown.
         AppSettings.lastAppliedRemoteSignature = nil
         AppSettings.lastPushSignature = ""
-        AppSettings.syncSeenAttachmentsData = nil
     }
 
     static func clear() {
@@ -86,7 +85,6 @@ nonisolated enum SyncFolder {
         AppSettings.syncFolderName = ""
         AppSettings.lastAppliedRemoteSignature = nil
         AppSettings.lastPushSignature = ""
-        AppSettings.syncSeenAttachmentsData = nil
     }
 
     /// Resolves the bookmark and runs `body` with security-scoped access held

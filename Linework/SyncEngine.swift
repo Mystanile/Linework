@@ -546,7 +546,6 @@ nonisolated struct SyncRunner {
         }
 
         try apply(remote.snapshot, plan: plan, context: context)
-        noteSeen(remote.snapshot.notebooks.flatMap(\.pages).filter { plan.pages[$0.id] != .deferred })
 
         SyncTombstones.merge(remote.snapshot.tombstones, into: environment.state)
         // A notebook file or payload the index promised but that hasn't
@@ -649,7 +648,6 @@ nonisolated struct SyncRunner {
             pending.contains(entry.id) ? (remoteEntries[entry.id] ?? entry) : entry
         }
         try writeJSON(index, to: Self.indexURL(in: workingDir))
-        noteSeen(outgoing.flatMap(\.pages))
         keepHistory(of: index, workingDir: workingDir)
         // A notebook republished from absence holds only the pages this
         // device knew; payloads of pages it never saw look orphaned until
@@ -823,17 +821,6 @@ nonisolated struct SyncRunner {
             },
             uniquingKeysWith: { first, _ in first }
         )
-        // First run of a build that keeps the list: the notebooks the folder
-        // holds exactly as here are in it with all their attachments.
-        if trackAbsence, !environment.payloadsAreLocal, SyncSeen.load(from: environment.state) == nil {
-            let same = Set(index.notebooks.filter { localSignatures[$0.id] == $0.contentSignature }.map(\.id))
-            let docs = try context.fetch(FetchDescriptor<ImportedDocument>())
-                .filter { $0.page?.notebook.map { same.contains($0.id) } ?? false }.map(\.id)
-            let recordings = try context.fetch(FetchDescriptor<Recording>())
-                .filter { $0.page?.notebook.map { same.contains($0.id) } ?? false }.map(\.id)
-            SyncSeen.save(Set(docs + recordings), to: environment.state)
-        }
-
         var notebooks: [NotebookDTO] = []
         var notebookConflicts: [NotebookDTO] = []
         var pending: Set<UUID> = []
@@ -1065,10 +1052,8 @@ nonisolated struct SyncRunner {
             case deferred
         }
         var pages: [UUID: PageOutcome] = [:]
-        /// Per page the remote wins: attachments made here that the folder
-        /// never had. Per page the local wins: ones in the folder that this
-        /// device never had. Everything else that is on one side only was
-        /// deleted on the other.
+        /// Attachments only one side has and nobody deleted: kept on a page
+        /// the remote wins, added to one the local wins.
         var own: [UUID: Set<UUID>] = [:]
         var additions: [UUID: Set<UUID>] = [:]
         /// Local pages a page tombstone removes.
@@ -1096,7 +1081,11 @@ nonisolated struct SyncRunner {
             }
         }
 
-        let seen = SyncSeen.load(from: environment.state) ?? []
+        /// Same rule as for pages: a page edited after the deletion keeps it.
+        /// That is also how an undone deletion survives.
+        func isDeleted(_ attachment: UUID, on pageDate: Date?) -> Bool {
+            plan.tombstones[attachment].map { Self.date(pageDate) <= $0.deletedAt } ?? false
+        }
         var attachments: [UUID: Set<UUID>] = [:]
         for doc in try context.fetch(FetchDescriptor<ImportedDocument>()) {
             if let page = doc.page?.id { attachments[page, default: []].insert(doc.id) }
@@ -1114,10 +1103,12 @@ nonisolated struct SyncRunner {
                     let mine = attachments[pageDTO.id] ?? []
                     if Self.date(pageDTO.modifiedAt) > Self.date(local.modifiedAt) {
                         plan.pages[pageDTO.id] = .remoteWins
-                        plan.own[pageDTO.id] = mine.subtracting(pageDTO.attachmentIDs).subtracting(seen)
+                        plan.own[pageDTO.id] = mine.subtracting(pageDTO.attachmentIDs)
+                            .filter { !isDeleted($0, on: local.modifiedAt) }
                     } else {
                         plan.pages[pageDTO.id] = .localWins
-                        let new = pageDTO.attachmentIDs.subtracting(mine).subtracting(seen)
+                        let new = pageDTO.attachmentIDs.subtracting(mine)
+                            .filter { !isDeleted($0, on: pageDTO.modifiedAt) }
                         if !new.isEmpty { plan.additions[pageDTO.id] = new }
                     }
                 } else {
@@ -1131,14 +1122,6 @@ nonisolated struct SyncRunner {
     /// `nil` predates the field and loses to any real date.
     private static func date(_ optional: Date?) -> Date {
         optional ?? .distantPast
-    }
-
-    /// Remembers the attachments of `pages`, which are in the folder now.
-    private func noteSeen(_ pages: [PageDTO]) {
-        guard !environment.payloadsAreLocal else { return }   // the mirror is this device alone
-        let before = SyncSeen.load(from: environment.state)
-        let after = pages.reduce(into: before ?? []) { $0.formUnion($1.attachmentIDs) }
-        if after != before { SyncSeen.save(after, to: environment.state) }
     }
 
     // MARK: Payload files
@@ -1493,6 +1476,8 @@ nonisolated struct SyncRunner {
                     context.delete(folder)   // cascades to subfolders / notebooks
                     folderByID[stone.id] = nil
                 }
+            case .attachment:
+                continue   // decided with its page, in `planMerge`
             case .page:
                 guard plan.deletedLocalPages.contains(stone.id), let page = pageByID[stone.id] else { continue }
                 trashAudio(of: [page.id])
@@ -1577,9 +1562,8 @@ nonisolated struct SyncRunner {
 
                 case .remoteWins?:
                     guard let page = pageByID[pageDTO.id] else { continue }
-                    // Audio and photos added here since the last push: the
-                    // other device never saw them, so its newer copy of the
-                    // page is no reason to drop them.
+                    // Audio and photos the newer page lacks but nobody
+                    // deleted: the other device had not seen them yet.
                     let own = plan.own[page.id] ?? []
                     let ownRecordings = (page.recordings ?? []).filter { own.contains($0.id) }
                     let ownDocs = own.isEmpty ? [] : docs.filter { own.contains($0.id) }

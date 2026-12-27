@@ -67,7 +67,6 @@ nonisolated enum Backup {
         var lastPushSignature: String = ""
         var tombstonesData: Data? = LiveSyncStateStore.shared.tombstonesData
         var absentNotebooksData: Data?
-        var seenAttachmentsData: Data?
     }
 
     // MARK: The destination

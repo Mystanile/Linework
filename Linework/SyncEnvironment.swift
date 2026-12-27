@@ -116,23 +116,6 @@ nonisolated protocol SyncStateStore: AnyObject {
     /// JSON-encoded `[UUID: Date]`, see `SyncAbsence`: when each notebook
     /// file was first seen missing from the folder.
     var absentNotebooksData: Data? { get set }
-    /// JSON-encoded `[UUID]`, see `SyncSeen`.
-    var seenAttachmentsData: Data? { get set }
-}
-
-/// The photos, PDFs and recordings this device knows were in the folder: read
-/// from it or written to it. One that is missing from the other side's page
-/// was deleted there if it is in this list, and is new here if it is not.
-// ponytail: only grows (36 bytes each). Drop ids that are gone from both
-// sides if it ever gets large.
-nonisolated enum SyncSeen {
-    /// Nil until this device first syncs with a build that keeps the list.
-    static func load(from store: SyncStateStore) -> Set<UUID>? {
-        store.seenAttachmentsData.flatMap { try? JSONDecoder().decode(Set<UUID>.self, from: $0) }
-    }
-    static func save(_ value: Set<UUID>, to store: SyncStateStore) {
-        store.seenAttachmentsData = try? JSONEncoder().encode(value)
-    }
 }
 
 /// When each indexed notebook's file was first seen absent (not downloading).
@@ -170,7 +153,6 @@ nonisolated final class MirrorSyncStateStore: SyncStateStore {
         get { UserDefaults.standard.data(forKey: "mirror.absentNotebooks") }
         set { UserDefaults.standard.set(newValue, forKey: "mirror.absentNotebooks") }
     }
-    var seenAttachmentsData: Data?   // never used: the mirror is this device alone
 }
 
 /// The app's real store: `UserDefaults` through `AppSettings`.
@@ -193,9 +175,5 @@ nonisolated final class LiveSyncStateStore: SyncStateStore {
     var absentNotebooksData: Data? {
         get { UserDefaults.standard.data(forKey: "syncAbsentNotebooks") }
         set { UserDefaults.standard.set(newValue, forKey: "syncAbsentNotebooks") }
-    }
-    var seenAttachmentsData: Data? {
-        get { AppSettings.syncSeenAttachmentsData }
-        set { AppSettings.syncSeenAttachmentsData = newValue }
     }
 }
