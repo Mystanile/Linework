@@ -20,6 +20,8 @@ struct LibraryView: View {
     /// Tape only (the "N due" badges): one filtered query for the whole
     /// library, never one per cell.
     @Query(filter: #Predicate<Link> { $0.kind == "tape" }) private var tapeLinks: [Link]
+    /// The lines between notebooks on the Map.
+    @Query(filter: #Predicate<Link> { $0.kind == nil || $0.kind == "mention" }) private var pageLinks: [Link]
 
     @State private var showingNewFolderAlert = false
     @State private var newFolderName = ""
@@ -82,6 +84,13 @@ struct LibraryView: View {
 
     private var isCustom: Bool { sortOrder.key == .custom }
     private var isList: Bool { viewMode == "list" }
+    private var isMap: Bool { viewMode == "map" }
+    /// The folder the Map is in: it moves between folders without a push.
+    @State private var mapLevel: UUID?
+    /// Where new and imported things go: the folder on screen.
+    private var currentFolder: Folder? {
+        isMap ? allFolders.first { $0.id == mapLevel } : parentFolder
+    }
     /// Dragging is live: Custom, and the user pressed Arrange.
     private var arrangeActive: Bool { isArranging && isCustom }
 
@@ -206,7 +215,7 @@ struct LibraryView: View {
         .sheet(item: $pdfExportURL) { export in
             ShareSheet(items: [export.url])
         }
-        .alert("Export", isPresented: Binding(
+        .alert("Linework", isPresented: Binding(
             get: { exportMessage != nil },
             set: { if !$0 { exportMessage = nil } }
         )) {
@@ -218,6 +227,7 @@ struct LibraryView: View {
         .task(id: parentFolder?.id) {
             MainThreadWatchdog.checkpoint("LibraryView.task")
             seedTutorialNotebookIfNeeded()
+            mapLevel = parentFolder?.id
         }
     }
 
@@ -283,7 +293,9 @@ struct LibraryView: View {
 
     private var libraryContent: some View {
         Group {
-        if arrangeActive {
+        if isMap {
+            libraryMap
+        } else if arrangeActive {
             arrangeList
         } else {
         ScrollView {
@@ -350,7 +362,7 @@ struct LibraryView: View {
         }
         }
         }
-        .navigationTitle(isSelecting ? selectionTitle : (parentFolder?.name ?? "My Library"))
+        .navigationTitle(isSelecting ? selectionTitle : (currentFolder?.name ?? "My Library"))
         .safeAreaInset(edge: .bottom) {
             if isSelecting { selectionBar }
         }
@@ -367,18 +379,15 @@ struct LibraryView: View {
             if newValue != LibrarySortKey.custom.rawValue { endArranging() }
         }
         .toolbar {
-            ToolbarItem(placement: .automatic) {
-                sortMenu
-            }
-            ToolbarItem(placement: .automatic) {
-                Button {
-                    viewMode = isList ? "grid" : "list"
-                } label: {
-                    Image(systemName: isList ? "square.grid.2x2" : "list.bullet")
+            if !isMap {
+                ToolbarItem(placement: .automatic) {
+                    sortMenu
                 }
-                .accessibilityLabel(isList ? "Show as Grid" : "Show as List")
             }
-            if !isArranging && !(folders.isEmpty && notebooks.isEmpty) {
+            ToolbarItem(placement: .automatic) {
+                viewMenu
+            }
+            if !isMap && !isArranging && !(folders.isEmpty && notebooks.isEmpty) {
                 ToolbarItem(placement: .automatic) {
                     Button(isSelecting ? "Done" : "Select") {
                         if isSelecting { endSelecting() } else { isSelecting = true }
@@ -387,7 +396,7 @@ struct LibraryView: View {
                     .accessibilityHint(isSelecting ? "Stops selecting" : "Lets you pick several notebooks and folders to move or delete")
                 }
             }
-            if isCustom && !isSelecting && !(folders.isEmpty && notebooks.isEmpty) {
+            if !isMap && isCustom && !isSelecting && !(folders.isEmpty && notebooks.isEmpty) {
                 ToolbarItem(placement: .automatic) {
                     Button(isArranging ? "Done" : "Arrange") {
                         if isArranging { endArranging() } else { isArranging = true }
@@ -482,6 +491,42 @@ struct LibraryView: View {
         case .created, .modified: return descending ? "Newest First" : "Oldest First"
         case .custom: return ""
         }
+    }
+
+    private var viewMenu: some View {
+        Menu {
+            Picker("View", selection: $viewMode) {
+                Label("Grid", systemImage: "square.grid.2x2").tag("grid")
+                Label("List", systemImage: "list.bullet").tag("list")
+                Label("Map", systemImage: "circle.hexagongrid").tag("map")
+            }
+        } label: {
+            Image(systemName: isMap ? "circle.hexagongrid" : isList ? "list.bullet" : "square.grid.2x2")
+        }
+        .accessibilityLabel("View")
+    }
+
+    private var libraryMap: some View {
+        LibraryMapView(
+            library: .make(folders: allFolders, notebooks: storedNotebooks, links: pageLinks),
+            level: $mapLevel,
+            menu: { id in
+                if let folder = allFolders.first(where: { $0.id == id }) {
+                    folderMenu(for: folder)
+                } else if let notebook = allNotebooks.first(where: { $0.id == id }) {
+                    notebookMenu(for: notebook)
+                }
+            },
+            onOpen: { id in notebookToOpen = allNotebooks.first { $0.id == id } },
+            onMove: { id, folderID in
+                guard let notebook = allNotebooks.first(where: { $0.id == id }) else { return }
+                move(notebook, to: allFolders.first { $0.id == folderID })
+                save()
+            })
+            .onAppear {
+                endArranging()
+                endSelecting()
+            }
     }
 
     private var sortMenu: some View {
@@ -658,10 +703,7 @@ struct LibraryView: View {
             folder.parentFolder = destination
         }
         for notebook in allNotebooks where selection.containsNotebook(notebook.id) {
-            notebook.folder = destination
-            // Its old Custom position means nothing in the new folder.
-            notebook.manualOrder = nil
-            notebook.markSettingsModified()
+            move(notebook, to: destination)
         }
         save()
         SyncEngine.shared.pushOnBackground()
@@ -1043,7 +1085,7 @@ struct LibraryView: View {
             folder.smartQuery = search
         } else {
             let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let folder = Folder(name: name.isEmpty ? search : name, parentFolder: parentFolder)
+            let folder = Folder(name: name.isEmpty ? search : name, parentFolder: currentFolder)
             folder.smartQuery = search
             modelContext.insert(folder)
         }
@@ -1053,7 +1095,7 @@ struct LibraryView: View {
     private func createFolder() {
         let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let folder = Folder(name: trimmed, parentFolder: parentFolder)
+        let folder = Folder(name: trimmed, parentFolder: currentFolder)
         modelContext.insert(folder)
         save()
     }
@@ -1063,8 +1105,11 @@ struct LibraryView: View {
     private func importFiles(_ urls: [URL]) async {
         var made: [Notebook] = []
         for url in urls {
-            guard let data = await NotebookImport.readFile(at: url),
-                  let notebook = await importData(data, fileName: url.lastPathComponent) else { continue }
+            guard let data = await NotebookImport.readFile(at: url) else {
+                exportMessage = "Couldn't read \(url.lastPathComponent)."
+                continue
+            }
+            guard let notebook = await importData(data, fileName: url.lastPathComponent) else { continue }
             made.append(notebook)
         }
         if made.count == 1 { notebookToOpen = made[0] }
@@ -1086,7 +1131,7 @@ struct LibraryView: View {
 
     private func importData(_ data: Data, fileName: String) async -> Notebook? {
         guard let notebook = await NotebookImport.makeNotebook(from: data, fileName: fileName,
-                                                                in: parentFolder, context: modelContext) else {
+                                                                in: currentFolder, context: modelContext) else {
             exportMessage = "Couldn't import \(fileName). Linework imports PDFs and images."
             return nil
         }
@@ -1096,7 +1141,7 @@ struct LibraryView: View {
     private func createNotebook(title: String, template: String, coverStyle: String, customTemplate: Page?) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmed.isEmpty ? "Untitled Notebook" : trimmed
-        let notebook = Notebook(title: title, coverStyle: coverStyle, folder: parentFolder)
+        let notebook = Notebook(title: title, coverStyle: coverStyle, folder: currentFolder)
         modelContext.insert(notebook)
         if let customTemplate {
             // The same copy the page strip's template menu makes.
@@ -1126,17 +1171,21 @@ struct LibraryView: View {
         itemToRename = nil
     }
 
+    /// Its old Custom position means nothing in the new folder: it sorts
+    /// after the ordered notebooks there until moved.
+    private func move(_ notebook: Notebook, to folder: Folder?) {
+        notebook.folder = folder
+        notebook.manualOrder = nil
+        notebook.markSettingsModified()
+    }
+
     private func applyMove(to destination: Folder?) {
         guard let item = itemToMove else { return }
         switch item {
         case .folder(let folder):
             folder.parentFolder = destination
         case .notebook(let notebook):
-            notebook.folder = destination
-            // Its old Custom position means nothing in the new folder: it
-            // sorts after the ordered notebooks there until moved.
-            notebook.manualOrder = nil
-            notebook.markSettingsModified()
+            move(notebook, to: destination)
         }
         save()
         itemToMove = nil
@@ -1234,7 +1283,7 @@ struct LibraryView: View {
         do {
             try modelContext.save()
         } catch {
-            print("Failed to save library change: \(error)")
+            exportMessage = "Couldn't save the change: \(error.localizedDescription)"
         }
     }
 }
