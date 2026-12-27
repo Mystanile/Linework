@@ -17,6 +17,11 @@ import SwiftData
 /// place.
 nonisolated enum LibraryRebuild {
     static func rebuild(container: ModelContainer, environment: SyncEnvironment) throws {
+        // Before the wipe: a folder that can't be read, or holds no library,
+        // would leave this device with an empty one.
+        let runner = SyncRunner(container: container, environment: environment)
+        try runner.requireReadableLibrary()
+
         // Rows an older build left pointing at deleted pages would fault
         // the page when the wipe below saves; drop them first.
         try dropOrphanedArtwork(container: container)
@@ -42,7 +47,7 @@ nonisolated enum LibraryRebuild {
         environment.state.lastAppliedRemoteSignature = nil
         environment.state.lastPushSignature = ""
 
-        try SyncRunner(container: container, environment: environment).run(pull: true, push: false)
+        try runner.run(pull: true, push: false)
     }
 }
 

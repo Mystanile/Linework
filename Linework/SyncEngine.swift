@@ -487,6 +487,19 @@ nonisolated struct SyncRunner {
         return outstanding
     }
 
+    /// Throws unless the folder holds a library this build can read.
+    func requireReadableLibrary() throws {
+        let context = ModelContext(container)
+        try environment.withFolder { folder in
+            let workingDir = try SyncFolder.workingDirectory(in: folder)
+            if try readRemoteVersions(workingDir: workingDir, context: context).isEmpty { throw NoLibrary() }
+        }
+    }
+
+    struct NoLibrary: LocalizedError {
+        var errorDescription: String? { "The sync folder holds no Linework library to rebuild from." }
+    }
+
     // MARK: Pull
 
     /// Order matters for a kill in the middle: decide, copy payloads, then
@@ -786,7 +799,9 @@ nonisolated struct SyncRunner {
         let hasLocalPages = Set(localNotebooks.filter { !($0.pages ?? []).isEmpty }.map(\.id))
         let localSignatures = Dictionary(
             localNotebooks.map { notebook in
-                (notebook.id, NotebookDTO.contentSignature(of: (notebook.pages ?? []).map { ($0.id, $0.modifiedAt) }))
+                (notebook.id, NotebookDTO.contentSignature(of: (notebook.pages ?? []).map { page in
+                    (page.id, page.modifiedAt, (page.recordings ?? []).filter { $0.transcript != nil }.map(\.id))
+                }))
             },
             uniquingKeysWith: { first, _ in first }
         )
@@ -817,12 +832,16 @@ nonisolated struct SyncRunner {
                 pending.insert(entry.id)   // not here yet, or not all here yet
                 continue
             }
+            try Self.requireSupported(notebook)
             if notebook.contentSignature != entry.contentSignature { mismatched.insert(entry.id) }
             notebooks.append(notebook)
             // A notebook file both devices wrote offline: iCloud kept the
             // other write. Same pages, merged by date - as its own version.
             for versionURL in environment.conflictVersions(url) {
-                if let other: NotebookDTO = try? readJSON(from: versionURL) { notebookConflicts.append(other) }
+                if let other: NotebookDTO = try? readJSON(from: versionURL) {
+                    try Self.requireSupported(other)
+                    notebookConflicts.append(other)
+                }
             }
         }
 
@@ -839,6 +858,14 @@ nonisolated struct SyncRunner {
                                     notebookConflictVersions: notebookConflicts)
         library.republished = republished
         return library
+    }
+
+    /// A notebook file can arrive before the index that raises the format.
+    /// Merging it would write it back without the fields this build drops.
+    private static func requireSupported(_ notebook: NotebookDTO) throws {
+        if let version = notebook.formatVersion, version > librarySnapshotFormatVersion {
+            throw SyncFormatError.newerThanThisBuild(version)
+        }
     }
 
     /// `tombstones.json`, or nothing if it isn't there yet. An unreadable
@@ -1460,6 +1487,8 @@ nonisolated struct SyncRunner {
             guard let notebook = notebookByID[dto.id] else { continue }
 
             for pageDTO in dto.pages.sorted(by: { $0.index < $1.index }) {
+                let transcripts = Self.transcripts(of: pageByID[pageDTO.id], and: pageDTO)
+                defer { Self.fillTranscripts(of: pageByID[pageDTO.id], from: transcripts) }
                 switch plan.pages[pageDTO.id] {
                 case .insert?:
                     let page = Page(index: pageDTO.index, type: pageDTO.type, template: pageDTO.template, notebook: notebook)
@@ -1519,6 +1548,31 @@ nonisolated struct SyncRunner {
         guard Self.date(dto.ocrUpdatedAt) > Self.date(page.ocrUpdatedAt) else { return }
         page.recognizedTextCache = dto.recognizedTextCache
         page.ocrUpdatedAt = dto.ocrUpdatedAt
+    }
+
+    private typealias Transcripts = [UUID: (text: String, segments: String?)]
+
+    /// Every transcript either side has, by recording. This device's own
+    /// wins when both have one.
+    private static func transcripts(of page: Page?, and dto: PageDTO) -> Transcripts {
+        var found: Transcripts = [:]
+        for recording in dto.recordings ?? [] {
+            if let text = recording.transcript { found[recording.id] = (text, recording.transcriptSegments) }
+        }
+        for recording in page?.recordings ?? [] {
+            if let text = recording.transcript { found[recording.id] = (text, recording.transcriptSegments) }
+        }
+        return found
+    }
+
+    /// Derived data, like the recognized text: whichever side won the page,
+    /// a transcript goes only where there is none, and is never lost.
+    private static func fillTranscripts(of page: Page?, from transcripts: Transcripts) {
+        for recording in page?.recordings ?? [] where recording.transcript == nil {
+            guard let found = transcripts[recording.id] else { continue }
+            recording.transcript = found.text
+            recording.transcriptSegments = found.segments
+        }
     }
 
     private func lift(_ notebook: Notebook, to date: Date?) {

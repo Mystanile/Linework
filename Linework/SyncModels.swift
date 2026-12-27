@@ -324,13 +324,22 @@ nonisolated struct NotebookDTO: Codable {
     /// last edited. Two libraries whose notebooks share a signature hold
     /// the same page versions, so the notebook file needn't be read.
     var contentSignature: String {
-        Self.contentSignature(of: pages.map { ($0.id, $0.modifiedAt) })
+        Self.contentSignature(of: pages.map { page in
+            (page.id, page.modifiedAt, (page.recordings ?? []).filter { $0.transcript != nil }.map(\.id))
+        })
     }
 
-    static func contentSignature(of pages: [(id: UUID, modifiedAt: Date?)]) -> String {
+    /// `transcribed`: the page's recordings that have a transcript. It lands
+    /// after the recording without moving the page's clock, so it needs its
+    /// own mark here to be sent. Which ones, not what they say: two devices
+    /// that each made their own would never agree on the words.
+    static func contentSignature(of pages: [(id: UUID, modifiedAt: Date?, transcribed: [UUID])]) -> String {
         let lines = pages
             .sorted { $0.id.uuidString < $1.id.uuidString }
-            .map { "\($0.id.uuidString):\(SnapshotDates.stamp($0.modifiedAt))" }
+            .map { page in
+                "\(page.id.uuidString):\(SnapshotDates.stamp(page.modifiedAt))"
+                    + page.transcribed.map(\.uuidString).sorted().map { ":T:\($0)" }.joined()
+            }
         let digest = SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
