@@ -1,79 +1,45 @@
 # Linework
 
-A handwriting-first notebook app for iPad and Mac, written in Swift.
+A handwritten notes app for iPad and Mac. I built it because GoodNotes keeps notes in a closed format. Linework keeps them in a folder that you choose, and it works offline without an account.
 
-I built it because GoodNotes is very good and also closed. My notes lived in a format I couldn't read without the app, on a sync system I didn't control. Linework keeps them in a folder I choose.
-
-> The Xcode project, the scheme and most file names still say **MystNotes**, which was the app's first name.
+Swift, SwiftUI, PencilKit, SwiftData, Vision and PDFKit. No third-party packages.
 
 ## What it does
 
-**Writing**
-- Five kinds of ink, a highlighter, two erasers, a lasso and a fill tool, all from its own toolbar on top of Apple's PencilKit
-- Rough shapes snap into clean ones when you hold the pencil still
-- Pages with blank, lined, grid or dotted paper, and large whiteboard pages
+- Pens, highlighter, erasers, lasso, fill, and rough shapes that snap into clean ones
+- Folders, notebooks and whiteboard pages
+- PDF and image import, with ink on top
+- Search in typed text, PDFs and handwriting
+- Sync between devices through a shared folder, such as one in iCloud Drive
 
-**Organizing**
-- Nested folders, notebooks with covers, and a page strip
-- PDF and image import. You can write on top, and an imported PDF stays sharp when you zoom
-- Search across typed text, PDF text and your own handwriting. The handwriting is read on the device
+## Design decisions
 
-**Keeping it safe**
-- Sync between devices through any folder you pick, for example one in iCloud Drive
-- Export of pages and notebooks
-- Works fully offline and without an account
+- **Sync merges pages, not notebooks.** The first version kept the newer copy of a notebook. If I edited page 3 on the iPad and page 7 on the Mac while both were offline, one of the edits was lost. Now both survive.
+- **A conflict never deletes ink.** If two devices change the same page, the newer version is shown and the older one stays in a trash folder for 30 days.
+- **Synced files are named by the hash of their content.** A half-downloaded file does not match its name, so the app waits for the rest and does not overwrite good ink.
+- **The folder is the real copy of the notes.** The database is only an index, and the app can rebuild it from the folder. This also avoids CloudKit, which needs a paid developer account.
+- **Ink has its own documented format.** Apple's `PKDrawing` is only a cache, so another program can read the notes without PencilKit.
+- **Handwriting search runs on the device.** Reading ink is slow, so it runs in the background and skips pages that did not change.
+- **Heavy work stays off the main thread.** The project runs code on the main thread by default, and at first that included all of sync. It froze the iPad app until iPadOS closed it. A test now checks which thread sync uses.
 
-## The hard part: sync that never loses a page
-
-The first version of sync compared whole notebooks and kept the newer one. That sounds fine until you write on page 3 on the iPad and page 7 on the Mac while both are offline. The Mac's notebook is newer, so the iPad's page 3 disappears without a warning.
-
-Now it works like this:
-
-- **Pages are merged one by one.** Edits to different pages both survive.
-- **If both devices changed the same page, the newer one is shown** and the other version goes to a trash folder for 30 days. Ink is never thrown away directly.
-- **The folder is the truth.** The SwiftData database is only an index, and it can be rebuilt from the folder.
-- **Drawings are named by their content,** so a half-synced file is noticed and never replaces a good one.
-
-The tests simulate two devices with two separate libraries and one shared folder. They run the page 3 and page 7 case in both orders.
-
-## Other decisions
-
-- **Ink is stored in its own simple stroke format.** Apple's `PKDrawing` is only a cache that can be made again, so the notes don't depend on it.
-- **Slow work stays off the main thread,** so the pen doesn't lag: saving ink, text recognition, thumbnails and sync. Text recognition skips pages whose ink has not changed.
-- **No CloudKit.** It needs a paid developer account, and a plain folder can be opened without the app.
-
-[Docs/PROJECT_PLAN.md](Docs/PROJECT_PLAN.md) has the full reasoning.
+The sync tests act as two devices that share one folder, and they run the page 3 and page 7 case in both orders.
 
 ## Run it
 
-You need a Mac with Xcode and the iOS 26.5 SDK or newer.
+You need a Mac with Xcode and the iOS 26.5 SDK or newer. Open `MystNotes.xcodeproj`, choose an iPad simulator or "My Mac (Mac Catalyst)", and press Run. Press Command-U to run the tests on an iPad simulator.
 
-1. Open `MystNotes.xcodeproj`.
-2. Pick an iPad, an iPad simulator or "My Mac (Mac Catalyst)".
-3. Press Run.
+The Xcode project still uses the app's first name, MystNotes.
 
-An Apple Pencil is best, but a finger, mouse or trackpad works too.
+## Where to look
 
-To run the tests, press Command U with an iPad simulator selected.
-
-## Where things are
-
-| Path | What is in it |
+| Path | Contents |
 |---|---|
-| `MystNotes/SyncEngine.swift`, `SyncModels.swift` | Sync and the folder format |
-| `MystNotes/StrokeCodec.swift`, `DrawingStore.swift` | The ink format, and all reading and writing of ink |
-| `MystNotes/PencilCanvasView.swift`, `CanvasGestures.swift` | The canvas |
-| `MystNotes/ShapeRecognizer.swift` | Shape clean-up |
-| `MystNotes/HandwritingRecognizer.swift`, `SearchIndex.swift` | Search |
-| `MystNotesTests/` | Tests |
-| `Docs/` | Plan, file format, measurements and backlog |
+| `MystNotes/SyncEngine.swift` | Sync and merging |
+| `MystNotes/StrokeCodec.swift` | The ink format |
+| `MystNotes/DrawingStore.swift` | Reading and writing ink |
+| `MystNotesTests/SyncTests.swift` | The two-device tests |
+| `Docs/PROJECT_PLAN.md` | The full plan and reasoning |
 
-## Not done yet
+## Limits
 
-- Handwriting search is English only.
-- Stickers and page links don't show in exports.
-- There is no sharing or live collaboration.
-
-## Built with
-
-Swift, SwiftUI, PencilKit, SwiftData, Vision and PDFKit. No third-party packages.
+Handwriting search is English only. There is no sharing or live collaboration.
