@@ -102,6 +102,11 @@ nonisolated struct DrawingStore {
 #if canImport(UIKit)
     /// The page's saved ink, or `nil` if there is none.
     func load(pageID: UUID) -> PKDrawing? {
+        // A save still on its way to disk is newer than any file here.
+        // Without this, turning a page and straight back showed the file
+        // the save was about to replace, and the next stroke saved that
+        // old ink over the new (invariant 1).
+        if let unwritten = ids.unwritten(for: pageID) { return unwritten }
         // A save can land between reading the record and storing its ids.
         // Everything below that writes acts only if none did.
         let landed = ids.savesLanded(for: pageID)
@@ -183,8 +188,15 @@ nonisolated struct DrawingStore {
         // The ticket is taken here, at the call, not when the task runs:
         // detached tasks start in any order.
         let ticket = store.ids.ticket(for: pageID)
+        store.ids.setUnwritten(drawing, ticket: ticket, for: pageID)
         return Task.detached(priority: .userInitiated) {
-            Result { try store.save(drawing, pageID: pageID, ticket: ticket) }
+            // A failed save stays readable from memory: it is the only
+            // copy of that ink.
+            Result {
+                let name = try store.save(drawing, pageID: pageID, ticket: ticket)
+                store.ids.clearUnwritten(through: ticket, for: pageID)
+                return name
+            }
         }
     }
 
@@ -204,8 +216,14 @@ nonisolated struct DrawingStore {
     /// name to keep in `Page.drawingFileRef`.
     @discardableResult
     func save(_ drawing: PKDrawing, pageID: UUID) throws -> String {
-        try save(drawing, pageID: pageID, ticket: ids.ticket(for: pageID))
+        let ticket = ids.ticket(for: pageID)
+        let name = try save(drawing, pageID: pageID, ticket: ticket)
+        ids.clearUnwritten(through: ticket, for: pageID)
+        return name
     }
+
+    /// True while a background save of this page has not reached the disk.
+    func hasUnwrittenInk(pageID: UUID) -> Bool { ids.unwritten(for: pageID) != nil }
 
     /// A save that loses to any save of the same page asked for after it,
     /// whichever runs first. Two background saves of one page used to land
@@ -311,10 +329,11 @@ nonisolated struct DrawingStore {
     /// What deleting a page does to its ink: the record and the cache go
     /// to `trash/`; the key is just a cache key and is dropped.
     func trashDrawing(forPageID pageID: UUID) {
+        // First, so a save still in flight can't write the file back.
+        ids.forget(pageID)
         Self.moveToTrash(fileURL(for: pageID), tag: "deleted")
         Self.moveToTrash(cacheURL(for: pageID), tag: "deleted")
         try? FileManager.default.removeItem(at: keyURL(for: pageID))
-        ids.forget(pageID)
     }
 
     /// Same for any other payload this page owned (an imported PDF or
@@ -370,10 +389,37 @@ nonisolated final class StrokeIDCache {
         maps[pageID] = map
     }
 
+    /// The page was deleted: drops its ids and voids every save asked for
+    /// so far. Waits for one that is mid-write, so its file is there to trash.
     func forget(_ pageID: UUID) {
+        writeLock.lock(); defer { writeLock.unlock() }
         lock.lock(); defer { lock.unlock() }
         maps[pageID] = nil
+        written[pageID] = issued[pageID]
+#if canImport(UIKit)
+        unwritten[pageID] = nil
+#endif
     }
+
+#if canImport(UIKit)
+    /// The newest drawing handed to a background save that is not on disk yet.
+    private var unwritten: [UUID: (ticket: Int, drawing: PKDrawing)] = [:]
+
+    func unwritten(for pageID: UUID) -> PKDrawing? {
+        lock.lock(); defer { lock.unlock() }
+        return unwritten[pageID]?.drawing
+    }
+
+    func setUnwritten(_ drawing: PKDrawing, ticket: Int, for pageID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if ticket > (unwritten[pageID]?.ticket ?? 0) { unwritten[pageID] = (ticket, drawing) }
+    }
+
+    func clearUnwritten(through ticket: Int, for pageID: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        if let pending = unwritten[pageID], pending.ticket <= ticket { unwritten[pageID] = nil }
+    }
+#endif
 
     // Save order: `issued` under `lock`, `written` under `writeLock`.
     private var issued: [UUID: Int] = [:]
