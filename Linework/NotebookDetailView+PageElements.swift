@@ -130,7 +130,8 @@ extension NotebookDetailView {
                              y: min(max(center.y - size.height / 2, 0), max(pageSize.height - size.height, 0)))
         // Bounded: on a page full of elements it stops rather than walking
         // off the page.
-        for _ in 0..<20 where taken.contains(where: { abs($0.x - origin.x) < 4 && abs($0.y - origin.y) < 4 }) {
+        while taken.contains(where: { abs($0.x - origin.x) < 4 && abs($0.y - origin.y) < 4 }),
+              origin.x + 24 + size.width <= pageSize.width, origin.y + 24 + size.height <= pageSize.height {
             origin.x += 24
             origin.y += 24
         }
