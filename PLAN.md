@@ -43,6 +43,8 @@ Known limits:
 
 - Moving a page in the sidebar has no undo. Drag it back.
 - Smart folders do not show on the Map.
+- A deleted photo or recording comes back if another device edited the same page later without knowing of the deletion. Pages follow the same rule. It also comes back if an older build deleted it and the other device did not sync since.
+- If the storage stays full, two failed saves of one page keep only the newest ink in memory.
 
 ## Owed on the iPad
 
