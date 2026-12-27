@@ -110,24 +110,26 @@ extension NotebookDetailView {
     /// is going to the background and may be suspended before a background
     /// write would land (invariant 1). Everywhere else the write goes off
     /// the main thread.
-    func saveCurrentPage(force: Bool = false, blocking: Bool = false) {
+    @discardableResult
+    func saveCurrentPage(force: Bool = false, blocking: Bool = false) -> Task<Void, Never>? {
         MainThreadWatchdog.checkpoint("DetailView.saveCurrentPage")
         // Backgrounding also redoes a save that is still in flight: the app
         // can be suspended before that one lands.
         guard let pageID = canvasPageID,
               canvasIsDirty || force || (blocking && drawingStore.hasUnwrittenInk(pageID: pageID)),
-              let page = sortedPages.first(where: { $0.id == pageID }) else { return }
+              let page = sortedPages.first(where: { $0.id == pageID }) else { return nil }
         canvasIsDirty = false
 #if targetEnvironment(macCatalyst) || canImport(UIKit)
         let drawing = canvasView.drawing
         if blocking {
             saveBlocking(drawing, to: page)
         } else {
-            Task { await save(drawing, to: page) }
+            return Task { await save(drawing, to: page) }
         }
 #else
         save(to: page)
 #endif
+        return nil
     }
 
 #if targetEnvironment(macCatalyst) || canImport(UIKit)

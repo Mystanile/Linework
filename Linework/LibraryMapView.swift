@@ -294,6 +294,9 @@ struct LibraryMapView<ItemMenu: View>: View {
     @State private var selected: Int?
     @State private var gesture: GestureMode?
     @State private var zoomStart: MapCamera?
+    /// These go false when the system cancels a gesture, which never calls `onEnded`.
+    @GestureState private var isDragging = false
+    @GestureState private var isZooming = false
     @State private var dropTarget: Int?
     @State private var didStart = false
     /// Panned or zoomed by hand since the last fit: then new items do not
@@ -302,7 +305,8 @@ struct LibraryMapView<ItemMenu: View>: View {
 
     private enum GestureMode: Equatable {
         case pan(MapCamera)
-        case node(Int, CGPoint)
+        /// By id: an index would point at another node after a sync rebuilds the scene.
+        case node(UUID, CGPoint)
     }
 
     private var insets: EdgeInsets { EdgeInsets(top: 24, leading: 24, bottom: selected == nil ? 100 : 160, trailing: 24) }
@@ -337,10 +341,16 @@ struct LibraryMapView<ItemMenu: View>: View {
             rebuild(fit: false)
             if !cameraMoved { refit() }
         }
+        .onChange(of: isDragging) { _, now in
+            if !now { gesture = nil; dropTarget = nil }
+        }
+        .onChange(of: isZooming) { _, now in
+            if !now { zoomStart = nil }
+        }
     }
 
     private var dragging: (index: Int, at: CGPoint)? {
-        if case .node(let i, let p)? = gesture { return (i, p) }
+        if case .node(let id, let p)? = gesture, let i = scene.nodes.firstIndex(where: { $0.id == id }) { return (i, p) }
         return nil
     }
 
@@ -491,10 +501,11 @@ struct LibraryMapView<ItemMenu: View>: View {
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 4)
+            .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
                 if gesture == nil {
-                    if let i = hit(value.startLocation), scene.nodes[i].kind == .notebook {
-                        gesture = .node(i, value.location)
+                    if let i = hit(value.startLocation), scene.nodes[i].kind == .notebook, let id = scene.nodes[i].id {
+                        gesture = .node(id, value.location)
                     } else {
                         gesture = .pan(camera)
                     }
@@ -505,8 +516,9 @@ struct LibraryMapView<ItemMenu: View>: View {
                     cameraMoved = true
                     camera.center = CGPoint(x: start.center.x - value.translation.width / start.scale,
                                             y: start.center.y - value.translation.height / start.scale)
-                case .node(let i, _)?:
-                    gesture = .node(i, value.location)
+                case .node(let id, _)?:
+                    gesture = .node(id, value.location)
+                    guard let i = dragging?.index else { return }   // deleted by a sync mid-drag
                     let target = hit(value.location, excluding: i)
                     let newTarget = target.flatMap { scene.nodes[$0].kind == .notebook ? nil : $0 }
                     if newTarget != dropTarget {
@@ -517,8 +529,7 @@ struct LibraryMapView<ItemMenu: View>: View {
                 }
             }
             .onEnded { _ in
-                if case .node(let i, _)? = gesture, let target = dropTarget,
-                   let notebook = scene.nodes[i].id {
+                if case .node(let notebook, _)? = gesture, dragging != nil, let target = dropTarget {
                     let destination = scene.nodes[target].id   // nil: the library itself
                     if scene.nodes[target].kind == .folder || destination != nil || level != nil {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -533,6 +544,7 @@ struct LibraryMapView<ItemMenu: View>: View {
 
     private var magnifyGesture: some Gesture {
         MagnifyGesture()
+            .updating($isZooming) { _, state, _ in state = true }
             .onChanged { value in
                 let start = zoomStart ?? camera
                 cameraMoved = true
@@ -624,6 +636,7 @@ struct LibraryMapView<ItemMenu: View>: View {
         }
         let selectedID = selected.flatMap { scene.nodes.indices.contains($0) ? scene.nodes[$0].id : nil }
         scene = MapScene.build(library, level: here)
+        dropTarget = nil
         selected = selectedID.flatMap { id in scene.nodes.firstIndex { $0.id == id && $0.kind == .notebook } }
         if fit { camera = MapCamera.fitting(scene.bounds, in: size, insets: insets) }
     }

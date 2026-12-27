@@ -302,8 +302,12 @@ struct NotebookDetailView: View {
             applyToolState()
         }
         .onDisappear {
-            saveCurrentPage()
-            SearchIndexer.shared.notebookClosed()
+            // The indexer reads ink from disk, so it waits for this save.
+            let save = saveCurrentPage()
+            Task {
+                await save?.value
+                SearchIndexer.shared.notebookClosed()
+            }
             commitPendingDeletion()
             commitPendingTrash()
             audio.stop()

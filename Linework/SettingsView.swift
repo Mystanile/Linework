@@ -66,6 +66,7 @@ struct SettingsView: View {
 
             Section {
                 Toggle("Battery Saver", isOn: $batterySaver)
+                    .onChange(of: batterySaver) { _, on in if on { SearchIndexer.shared.stop() } }
             } footer: {
                 Text("On: handwriting is read for search only when you open search, so the first search after writing can take a moment. Off: it is read in the background after you close a notebook. Freeze reports for Export Diagnostics also need this off, and start the next time you open the app.")
             }
